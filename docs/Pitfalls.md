@@ -199,6 +199,43 @@
 > 一般的教训：**「静默失败」比「报错」危险得多**。
 > 工具类的生成、图标的存在性这类事，靠人记是记不住的 —— 得有测试守着。
 
+### 15. 脚手架的默认样式没删，双滚动条
+
+- **错误**：`src/style.css` 里的 `body` 规则是 **Vite 脚手架的默认值**，
+  从项目第一天起就没改过：
+
+  ```css
+  body { display: flex; place-items: center; height: 100vh; width: 100vw; overflow-x: hidden; }
+  #app { width: 100%; height: 100%; }
+  ```
+
+- **后果**：四条各自都能引发「双滚动条」/内容错位：
+  - `overflow-x: hidden` 会把 `overflow-y: visible` **计算成 auto** → body 永远挂着纵向滚动条
+  - `height: 100vh` 固定高，而 `/hangla` 的根是 `h-[100dvh]`（移动端地址栏收起时 dvh > vh）→ hangla 比 body 高，溢出
+  - `width: 100vw` **含滚动条宽度** → body 一有纵向滚动条就横向溢出
+  - `display: flex` + `place-items: center` → 内容超出时**上下双向**溢出，上半部分永远滚不到
+- **规则**：脚手架生成的样式要**逐条看过**再用；满宽网站不该套「居中一张卡片」的默认结构
+- **现状**：✅ 已解决。`html { overflow-x: clip }`（clip 不会改变另一个轴的计算值）
+  + body 去掉 flex 居中 / height / width + `#app` 改 `min-height: 100dvh`。
+  另外给全站 15 个滚动容器加了 `overscroll-behavior: contain`，
+  拦住「内层滚到头 → 带动外层一起滚」的滚动链。
+
+### 16. UnoCSS 的 shortcut 不支持裸 CSS 声明（而且是**静默**丢弃）
+
+- **错误**：在 `uno.config.ts` 里写 `"scroll-contain": "overscroll-behavior: contain"`
+- **后果**：shortcut 定义存在、类也用上了，**产物 CSS 里就是没有这个类**。
+  而且没有任何报错 —— 排查起来极费时间（我实测了三个候选名、同一个文件里的对照组才定位到）
+- **机制**：UnoCSS 的 shortcut 值会**按空格切分**，每个 token 都必须是一个已知工具类。
+  `overscroll-behavior: contain` 被切成 `overscroll-behavior:` 和 `contain` 两个 token，
+  都匹配不上规则 → 被丢弃。去掉空格写成 `overscroll-behavior:contain` 也一样不行
+- **另外**：`overscroll-behavior` 在 presetUno（mini 系）里**根本没有**对应规则，
+  preset-wind3/wind4 才有 —— 而本站用的是前者
+- **规则**：
+  - UnoCSS 表达不了的原子样式，放 `src/style.css`（那里已经有 `.scrollbar-thin` /
+    `.no-scrollbar` / `.input-std` 这类全局工具类，是本仓既有做法）
+  - **验证手段**：改完样式一定要 `grep` 一下**产物 CSS**，别只看源码 ——
+    静默失败只有产物能告诉你
+
 ---
 
 ## 五、怎么用这份文档

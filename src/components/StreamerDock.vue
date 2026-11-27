@@ -135,7 +135,9 @@ const dragOptions = {
         </div>
 
         <!-- Dock Scroller -->
-        <div class="flex-1 overflow-auto min-w-0 min-h-0 w-full no-scrollbar relative">
+        <div
+            class="flex-1 overflow-auto min-w-0 min-h-0 w-full no-scrollbar relative scroll-contain"
+        >
             <!-- Empty State -->
             <div
                 v-if="dockItems.length === 0"

@@ -23,17 +23,44 @@ a:hover {
     color: inherit;
 }
 
+html {
+    /*
+        横向溢出直接裁掉，而不是开一条横向滚动条。
+
+        刻意用 `clip` 而不是 `hidden`：按 CSS 规范，
+        `overflow-x: hidden` 会把 `overflow-y: visible` **计算成 auto** ——
+        于是 body 永远挂着一根纵向滚动条。它和内层的滚动容器（榜单区、
+        各个弹窗）一起滚，用户看到的就是「双滚动条」。
+
+        `clip` 没有这个副作用：它不改变另一个轴的计算值。
+    */
+    overflow-x: clip;
+}
+
 body {
     margin: 0;
-    display: flex;
-    place-items: center;
     min-width: 320px;
-    height: 100vh;
-    /* Fixed Height */
-    width: 100vw;
-    /* Fixed Width */
-    overflow-x: hidden;
-    /* Prevent horizontal scroll, allow vertical */
+
+    /*
+        刻意**不写**下面这几条 —— 它们是 Vite 脚手架给「居中一张卡片」
+        准备的默认样式，和本站「满宽网页」的结构冲突，也是双滚动条的来源：
+
+        - display: flex + place-items: center
+          垂直居中时，内容超出容器会**上下双向**溢出，
+          上半部分永远滚不到（经典的 flex 居中溢出坑）。
+
+        - height: 100vh
+          固定高。而 /hangla 的根是 h-[100dvh]（移动端地址栏收起时 dvh > vh），
+          于是 hangla 的内容比 body 高 → 溢出到 body → body 出现滚动条。
+          现在改成让高度由内容决定（下面 #app 用 min-height）。
+
+        - width: 100vw
+          100vw **包含滚动条宽度**。body 一旦有纵向滚动条，
+          100vw 就比可视宽度大 → 凭空多出一条横向滚动条。
+
+        - overflow-x: hidden
+          见上面 html 那段的说明。
+    */
 }
 
 h1 {
@@ -51,7 +78,9 @@ button {
 
 #app {
     width: 100%;
-    height: 100%;
+    /* 原来是 height: 100% —— 固定高会让超出的内容溢出到 body。
+       改成 min-height：至少占满一屏，同时能���内容撑高。 */
+    min-height: 100dvh;
     margin: 0;
     padding: 0;
     text-align: left;
@@ -142,6 +171,33 @@ button {
     select {
         font-size: 16px;
     }
+}
+
+/* ==========================================================================
+   滚动链（scroll chaining）控制
+   ==========================================================================
+
+   内层滚动容器滚到头之后，如果**不**拦住，滚动会「传」给外层 ——
+   移动端的表现就是：手指在弹窗里滑到底，整个页面跟着一起动。
+   用户看到的是两条滚动条各管各的，非常困惑（就是「双滚动条」体感的一半）。
+
+   **为什么放在 style.css 而不是 uno.config.ts 的 shortcuts**：
+   UnoCSS 的 shortcut 值会**按空格切分**，每个 token 都必须是一个已知工具类，
+   `overscroll-behavior: contain` 这种裸 CSS 声明会被切碎后匹配不上规则，
+   然后**静默丢弃**（实测：shortcut 存在、类也用了，产物 CSS 里就是没有）。
+   而 `overscroll-behavior` 在 presetUno（mini 系）里也没有对应规则，
+   preset-wind3/wind4 才有 —— 本站用的是前者。
+
+   所以这类「UnoCSS 表达不了、又确实需要」的原子样式，统一放这里，
+   和上面的 `.scrollbar-thin` / `.no-scrollbar` / `.input-std` 是同一类。
+   ========================================================================== */
+
+.scroll-contain {
+    overscroll-behavior: contain;
+}
+
+.scroll-none {
+    overscroll-behavior: none;
 }
 
 /* ==========================================================================

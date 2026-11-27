@@ -53,7 +53,7 @@ function joinGroup() {
                 @click.stop
             >
                 <!-- Inner Scrollable Area -->
-                <div class="overflow-y-auto p-6 md:p-8 scrollbar-thin">
+                <div class="overflow-y-auto p-6 md:p-8 scrollbar-thin scroll-contain">
                     <div class="w-full mb-4 flex items-center justify-center">
                         <img
                             v-if="imageSrc"

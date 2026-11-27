@@ -29,7 +29,7 @@ const featured = getFeaturedGroup();
                 class="bg-white rounded-xl shadow-2xl w-full max-w-sm overflow-hidden flex flex-col animate-pop-in max-h-[90vh]"
                 @click.stop
             >
-                <div class="overflow-y-auto scrollbar-thin flex-1 min-h-0">
+                <div class="overflow-y-auto scrollbar-thin flex-1 min-h-0 scroll-contain">
                     <!-- Header -->
                     <div class="p-6 bg-pink-50 border-b border-pink-100 flex items-center gap-4">
                         <div

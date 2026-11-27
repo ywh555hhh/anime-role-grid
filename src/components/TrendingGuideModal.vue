@@ -75,7 +75,7 @@ function handleMore() {
 
                 <!-- Options -->
                 <div
-                    class="w-full flex-1 flex flex-col gap-3 mb-6 overflow-y-auto min-h-0 pr-1 scrollbar-thin"
+                    class="w-full flex-1 flex flex-col gap-3 mb-6 overflow-y-auto min-h-0 pr-1 scrollbar-thin scroll-contain"
                 >
                     <button
                         v-for="opt in TRENDING_OPTIONS"

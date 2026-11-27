@@ -418,7 +418,7 @@ function handleVideoExport(settings: VideoSettings) {
                     <div
                         id="streamer-canvas-area"
                         class="w-full h-full flex flex-col items-center py-10 relative"
-                        :class="isCanvasLocked ? 'overflow-hidden' : 'overflow-auto'"
+                        :class="isCanvasLocked ? 'overflow-hidden' : 'overflow-auto scroll-contain'"
                     >
                         <div class="md:hidden pb-6 select-none opacity-80">
                             <h1

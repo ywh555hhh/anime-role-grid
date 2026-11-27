@@ -28,8 +28,10 @@
  * 数据来源：经 vite 的 dev proxy 调用 /api/search（服务端代理，带鉴权与缓存）。
  * 网络失败时回落到硬编码的 28 个真实角色，保证原型永远能用。
  */
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { VueDraggable } from "vue-draggable-plus";
+import Cropper from "cropperjs";
+import "cropperjs/dist/cropper.css";
 import { PROTO_POOL } from "~/pages/hangla-proto-items";
 import { bgmThumb, proxyImage } from "~/logic/imageUrl";
 import { drawHanglaBoard } from "~/logic/hanglaDraw";
@@ -308,10 +310,15 @@ function resetAll() {
 //
 // 去抖 300ms：拖拽会高频改数组，而 localStorage 是同步 IO，
 // 每次 push 都写一遍会直接造成拖拽卡顿。
-const persistBoard = debounce(
-    () => saveStored(STORE_KEYS.board, { tiers: tiers.value, seq: tierSeq }),
-    300,
-);
+const persistBoard = debounce(() => {
+    const ok = saveStored(STORE_KEYS.board, { tiers: tiers.value, seq: tierSeq });
+    // 写不进去（配额满 / 无痕模式）以前是**静默**的 ——
+    // 用户刷新一下榜就没了，却完全不知道为什么。
+    // 自定义上传上线后这条路径更容易触发（图片很占地方），所以必须说出来。
+    if (!ok) {
+        showToast("榜没存上：浏览器空间不够了，删几张自定义图再试试", 4200);
+    }
+}, 300);
 watch(tiers, persistBoard, { deep: true });
 
 // ---------------------------------------------------------------- 层级编辑
@@ -815,6 +822,207 @@ function toggleSelect(it: BoardItem) {
     else selectedItems.value.push(it);
 }
 
+// ---------------------------------------------------------------- 自定义上传
+//
+// 用户想放的东西不一定在 Bangumi 里：可能是某个 VTuber、某个小众角色、
+// 某个梗图、某个只有他自己认识的东西。所以榜上必须能放**用户自己的图**。
+//
+// ## 为什么 uid 用 `u:` 前缀
+// 现有 uid 空间是 `c:`（角色）、`s:`（作品）、`p:`（本地回落池）。
+// 自定义用 `u:` —— 这是**第四个**独立空间，天然不会和 Bangumi 的 id 撞。
+// `id` 字段给一个负数（Bangumi 的 id 都是正数），双保险。
+//
+// ## 图片存哪
+// 存 base64 dataURL，直接进 localStorage 的榜快照里。
+// 代价是体积，所以裁剪时**直接输出 300×450 的 JPEG**（约 20KB/张）——
+// 300 宽正好等于导出时一格的像素宽（1:1，不糊），体积又压得住。
+// 配额满了不会炸：protoMemory 的 saveStored 已经兜住了（写不进去就当没记忆）。
+
+/** 自定义物品的裁剪比例 —— 与格子比例一致（120/187 = 2:3） */
+const CUSTOM_ASPECT = 120 / 187;
+
+/** 裁剪输出尺寸：宽 = 一格的像素宽，和导出 1:1 */
+const CUSTOM_OUT_WIDTH = 300;
+
+const customPanelOpen = ref(false);
+const customStep = ref<"pick" | "crop">("pick");
+const customName = ref("");
+const customOriginalUrl = ref("");
+const customImageDataUrl = ref("");
+const customError = ref("");
+const customFileInput = ref<HTMLInputElement | null>(null);
+const customCropperEl = ref<HTMLImageElement | null>(null);
+const customCropper = shallowRef<Cropper | null>(null);
+
+function openCustomPanel() {
+    customPanelOpen.value = true;
+    customStep.value = "pick";
+    customName.value = "";
+    customError.value = "";
+    customOriginalUrl.value = "";
+    customImageDataUrl.value = "";
+}
+
+function closeCustomPanel() {
+    customPanelOpen.value = false;
+    destroyCustomCropper();
+}
+
+function destroyCustomCropper() {
+    customCropper.value?.destroy();
+    customCropper.value = null;
+}
+
+function pickCustomFile() {
+    customFileInput.value?.click();
+}
+
+function onCustomFilePicked(e: Event) {
+    const input = e.target as HTMLInputElement;
+    const file = input.files?.[0];
+    // 清掉 value，否则同一个文件再选一次不会触发 change
+    input.value = "";
+    if (!file) return;
+
+    customError.value = "";
+    if (!file.type.startsWith("image/")) {
+        customError.value = "只能选图片文件";
+        return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+        customOriginalUrl.value = ev.target?.result as string;
+        customStep.value = "crop";
+        void nextTick(() => initCustomCropper());
+    };
+    reader.onerror = () => {
+        customError.value = "图片读不出来，换一张试试";
+    };
+    reader.readAsDataURL(file);
+}
+
+function initCustomCropper() {
+    if (!customCropperEl.value) return;
+    destroyCustomCropper();
+
+    customCropper.value = new Cropper(customCropperEl.value, {
+        aspectRatio: CUSTOM_ASPECT,
+        viewMode: 1,
+        dragMode: "move",
+        autoCropArea: 1,
+        background: false,
+        responsive: true,
+        restore: false,
+        guides: true,
+        center: true,
+        highlight: true,
+        cropBoxMovable: true,
+        cropBoxResizable: true,
+        toggleDragModeOnDblclick: false,
+    });
+
+    updateCustomPreview();
+}
+
+function updateCustomPreview() {
+    const instance = customCropper.value;
+    if (!instance) return;
+
+    try {
+        const canvas = instance.getCroppedCanvas({
+            width: CUSTOM_OUT_WIDTH,
+            height: Math.round(CUSTOM_OUT_WIDTH / CUSTOM_ASPECT),
+            imageSmoothingEnabled: true,
+            imageSmoothingQuality: "high",
+        });
+        customImageDataUrl.value = canvas.toDataURL("image/jpeg", 0.72);
+    } catch (error) {
+        console.error("自定义图片裁剪失败", error);
+        customError.value = "这张图裁不动，换一张试试";
+    }
+}
+
+/**
+ * 裁剪变化 → 实时更新预览。
+ *
+ * 用 500ms 轮询而不是监听 cropper 的 `crop` 事件：
+ * Cropper 的事件在拖动时触发极其密集，直接调 getCroppedCanvas 会卡。
+ * 主站的 Search.vue 用的是同一套做法（见那边的 updateTimer）。
+ */
+let customUpdateTimer: ReturnType<typeof setInterval> | null = null;
+
+watch(
+    () => customCropper.value,
+    (instance) => {
+        if (instance) {
+            customUpdateTimer = setInterval(() => {
+                updateCustomPreview();
+            }, 500);
+        } else if (customUpdateTimer) {
+            clearInterval(customUpdateTimer);
+            customUpdateTimer = null;
+        }
+    },
+);
+
+onBeforeUnmount(() => {
+    if (customUpdateTimer) {
+        clearInterval(customUpdateTimer);
+        customUpdateTimer = null;
+    }
+    destroyCustomCropper();
+});
+
+/** 生成一个不会和 Bangumi 撞的 uid */
+function customUid(): string {
+    const rand =
+        typeof crypto !== "undefined" && "randomUUID" in crypto
+            ? crypto.randomUUID()
+            : Math.random().toString(36).slice(2) + Date.now().toString(36);
+    return `u:${rand}`;
+}
+
+/**
+ * 把自定义物品放进当前目标层。
+ *
+ * 走的不是「先选后加」那套 —— 自定义物品没有搜索结果可勾选，
+ * 所以**直接**落层（等价于「选中一个然后点添加」）。
+ */
+function commitCustom() {
+    const tier = dialogTier.value;
+    if (!tier) {
+        closeCustomPanel();
+        return;
+    }
+
+    const name = customName.value.trim();
+    if (!name) {
+        customError.value = "给它起个名字吧";
+        return;
+    }
+    if (!customImageDataUrl.value) {
+        customError.value = "先选一张图";
+        return;
+    }
+
+    const item: BoardItem = {
+        uid: customUid(),
+        // 负数：和 Bangumi 的正 id 空间天然不撞
+        id: -Date.now(),
+        name,
+        image: customImageDataUrl.value,
+    };
+
+    pushHistory();
+    tier.items.push(item);
+    flashTier.value = tier.key;
+    window.setTimeout(() => (flashTier.value = null), 300);
+
+    closeCustomPanel();
+    showToast(`已加入「${tier.name}」`);
+}
+
 /**
  * 添加：把**选中的物品本体**追加进目标层。
  *
@@ -980,10 +1188,7 @@ const stateSummary = computed(() => ({
         </header>
 
         <!-- ===== PART 2 · 预览区 = 操作区（层级行） ===== -->
-        <main
-            class="flex-1 min-h-0 overflow-y-auto p-2 flex flex-col gap-2"
-            style="overscroll-behavior: none"
-        >
+        <main class="flex-1 min-h-0 overflow-y-auto p-2 flex flex-col gap-2 scroll-contain">
             <div
                 v-for="(tier, ti) in tiers"
                 :key="tier.key"
@@ -1019,8 +1224,8 @@ const stateSummary = computed(() => ({
                     :delay-on-touch-only="true"
                     :force-fallback="true"
                     :fallback-on-body="true"
-                    class="flex-1 min-w-0 flex items-center gap-1 px-1.5 py-1.5 overflow-x-auto overflow-y-hidden"
-                    style="overscroll-behavior: contain; min-height: 48px"
+                    class="flex-1 min-w-0 flex items-center gap-1 px-1.5 py-1.5 overflow-x-auto overflow-y-hidden scroll-contain"
+                    style="min-height: 48px"
                     @start="onDragStart"
                 >
                     <div v-for="it in tier.items" :key="it.uid" class="shrink-0 relative">
@@ -1255,7 +1460,7 @@ const stateSummary = computed(() => ({
                 @click="exportedUrl = ''"
             >
                 <div
-                    class="flex-1 min-h-0 overflow-auto p-3 flex items-start justify-center"
+                    class="flex-1 min-h-0 overflow-auto p-3 flex items-start justify-center scroll-contain"
                     @click.stop
                 >
                     <img :src="exportedUrl" class="max-w-full h-auto rounded shadow-2xl bg-white" />
@@ -1392,8 +1597,8 @@ const stateSummary = computed(() => ({
         -->
                 <div
                     ref="scrollEl"
-                    class="flex-1 min-h-0 overflow-y-auto p-2"
-                    style="-webkit-overflow-scrolling: touch; overscroll-behavior: contain"
+                    class="flex-1 min-h-0 overflow-y-auto p-2 scroll-contain"
+                    style="-webkit-overflow-scrolling: touch"
                     @scroll.passive="onResultsScroll"
                 >
                     <div
@@ -1506,7 +1711,9 @@ const stateSummary = computed(() => ({
                             </button>
                         </div>
 
-                        <div class="flex-1 min-h-0 overflow-y-auto p-3 flex flex-col gap-3.5">
+                        <div
+                            class="flex-1 min-h-0 overflow-y-auto p-3 flex flex-col gap-3.5 scroll-contain"
+                        >
                             <div>
                                 <div class="text-[10px] text-gray-400 mb-1.5">排序</div>
                                 <div class="flex flex-wrap gap-1.5">
@@ -1648,13 +1855,25 @@ const stateSummary = computed(() => ({
                     </button>
                 </div>
 
-                <!-- 底部：已选 N + 添加 -->
+                <!-- 底部：已选 N + 自定义 + 添加 -->
                 <div
                     class="shrink-0 bg-white border-t-2 border-primary/30 px-3 py-2 flex items-center gap-2"
                 >
-                    <span class="text-xs text-gray-500">
+                    <span class="text-xs text-gray-500 shrink-0">
                         已选 <b class="text-primary text-base">{{ selectedItems.length }}</b> 个
                     </span>
+                    <!--
+                        自定义上传的入口。
+                        放在这里而不是藏进「筛选」面板里 —— 因为它是**另一个动作**
+                        （放自己的图），不是筛选条件的子项。
+                    -->
+                    <button
+                        class="shrink-0 flex items-center gap-1 px-2.5 py-2 rounded-lg border border-gray-200 text-xs font-bold text-gray-600 bg-white active:scale-95 transition-transform"
+                        @click="openCustomPanel"
+                    >
+                        <div class="i-carbon-image text-base" />
+                        自定义
+                    </button>
                     <button
                         class="btn-primary flex-1 py-2.5 text-sm"
                         :disabled="!selectedItems.length"
@@ -1663,6 +1882,102 @@ const stateSummary = computed(() => ({
                     >
                         添加到「{{ dialogTier?.name }}」
                     </button>
+                </div>
+
+                <!--
+                    自定义上传面板。
+
+                    盖在结果区上面（和筛选面板同一层）。
+                    两步：选图 → 裁剪 + 命名 → 直接落进当前目标层。
+                -->
+                <div v-if="customPanelOpen" class="absolute inset-0 z-[70] flex flex-col bg-white">
+                    <div
+                        class="shrink-0 px-3 py-2 border-b border-gray-100 flex items-center gap-2"
+                    >
+                        <span class="text-sm font-bold">自定义上传</span>
+                        <span class="text-[10px] text-gray-400">
+                            加到「{{ dialogTier?.name }}」
+                        </span>
+                        <button
+                            class="ml-auto text-gray-400 text-xl leading-none px-1"
+                            @click="closeCustomPanel"
+                        >
+                            ×
+                        </button>
+                    </div>
+
+                    <div
+                        class="flex-1 min-h-0 overflow-y-auto p-3 flex flex-col gap-3 scroll-contain"
+                    >
+                        <!-- 步骤 1：选图 -->
+                        <template v-if="customStep === 'pick'">
+                            <button
+                                class="w-full py-10 rounded-xl border-2 border-dashed border-gray-300 text-gray-400 flex flex-col items-center gap-2 active:border-primary active:text-primary transition-colors"
+                                @click="pickCustomFile"
+                            >
+                                <div class="i-carbon-image text-4xl" />
+                                <span class="text-sm font-bold">选择图片</span>
+                                <span class="text-[11px]">从相册里挑一张</span>
+                            </button>
+                            <p class="text-[11px] text-gray-400 leading-relaxed">
+                                榜上不一定只有 Bangumi 里的东西 ——
+                                VTuber、梗图、只有你自己认识的角色，都可以放进来。 裁剪后按 2:3
+                                存进你的榜里。
+                            </p>
+                        </template>
+
+                        <!-- 步骤 2：裁剪 + 命名 -->
+                        <template v-else>
+                            <div
+                                class="relative w-full max-w-[240px] mx-auto aspect-[120/187] bg-gray-900 overflow-hidden rounded-lg"
+                            >
+                                <img
+                                    ref="customCropperEl"
+                                    :src="customOriginalUrl"
+                                    class="block w-full"
+                                    alt="待裁剪"
+                                />
+                            </div>
+                            <input
+                                v-model="customName"
+                                class="input-std"
+                                maxlength="24"
+                                placeholder="给它起个名字，比如「我的本命」"
+                                @keyup.enter="commitCustom"
+                            />
+                            <p class="text-[11px] text-gray-400">
+                                拖动图片调整位置，滑块调整大小。
+                            </p>
+                        </template>
+
+                        <p v-if="customError" class="text-[11px] text-amber-600">
+                            {{ customError }}
+                        </p>
+                    </div>
+
+                    <div class="shrink-0 border-t border-gray-100 px-3 py-2 flex gap-2">
+                        <button
+                            class="btn-outline-primary flex-1 py-2.5 text-sm"
+                            @click="closeCustomPanel"
+                        >
+                            取消
+                        </button>
+                        <button
+                            v-if="customStep === 'crop'"
+                            class="btn-primary flex-1 py-2.5 text-sm"
+                            @click="commitCustom"
+                        >
+                            加入「{{ dialogTier?.name }}」
+                        </button>
+                    </div>
+
+                    <input
+                        ref="customFileInput"
+                        type="file"
+                        accept="image/*"
+                        class="hidden"
+                        @change="onCustomFilePicked"
+                    />
                 </div>
             </div>
         </Teleport>

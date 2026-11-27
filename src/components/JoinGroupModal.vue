@@ -44,7 +44,7 @@ const emit = defineEmits(["close"]);
                     </button>
                 </div>
 
-                <div class="p-4 overflow-y-auto flex-1 min-h-0 scrollbar-thin">
+                <div class="p-4 overflow-y-auto flex-1 min-h-0 scrollbar-thin scroll-contain">
                     <p class="text-xs text-gray-500 dark:text-gray-400 mb-3 leading-relaxed">
                         找到同好、反馈问题、第一时间收到活动通知 —— 挑一个群待着就好， 不必全加。
                     </p>

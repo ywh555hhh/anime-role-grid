@@ -76,7 +76,7 @@ function pickTemplate(templateId: string) {
                 </div>
 
                 <!-- Content -->
-                <div class="p-4 overflow-y-auto flex-1 min-h-0 scrollbar-thin">
+                <div class="p-4 overflow-y-auto flex-1 min-h-0 scrollbar-thin scroll-contain">
                     <!-- Hot Templates -->
                     <div class="mb-4">
                         <div class="text-xs font-bold text-gray-400 mb-2">热门模板</div>

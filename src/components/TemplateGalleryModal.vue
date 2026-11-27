@@ -331,7 +331,7 @@ function usageLabel(id: string): string {
                 </div>
 
                 <!-- 列表 -->
-                <div class="flex-1 overflow-y-auto scrollbar-thin p-4 md:p-5">
+                <div class="flex-1 overflow-y-auto scrollbar-thin p-4 md:p-5 scroll-contain">
                     <!-- 空态 -->
                     <div v-if="!visibleTemplates.length" class="py-16 text-center">
                         <div i-carbon-search text-4xl text-gray-300 mb-3 />

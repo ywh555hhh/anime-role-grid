@@ -147,7 +147,7 @@ onMounted(() => {
                     </div>
 
                     <!-- Scrollable Body -->
-                    <div class="flex-1 overflow-y-auto p-3 custom-scrollbar">
+                    <div class="flex-1 overflow-y-auto p-3 custom-scrollbar scroll-contain">
                         <!-- Top 1 (Prominent) -->
                         <div
                             v-if="slot.candidates[0]"

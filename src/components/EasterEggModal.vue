@@ -49,7 +49,7 @@ function handleAction() {
 
                 <!-- Scrollable Area -->
                 <div
-                    class="overflow-y-auto scrollbar-thin p-8 flex flex-col items-center text-center relative z-10"
+                    class="overflow-y-auto scrollbar-thin p-8 flex flex-col items-center text-center relative z-10 scroll-contain"
                 >
                     <!-- Icon -->
                     <div
