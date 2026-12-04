@@ -62,10 +62,35 @@ npm run dev
 # 访问 http://localhost:5173
 ```
 
+#### 本地环境变量（`.dev.vars` / `.env`）
+
+两个文件都由仓库根目录的 `*.example` 复制而来，**都不入库**（`.gitignore` 已忽略；`.dev.vars.example` / `.env.example` 才是提交的模板）：
+
+```bash
+# 1) 服务端（Pages Functions）读的变量，wrangler 会自动加载 .dev.vars
+cp .dev.vars.example .dev.vars
+# PRIVACY_SALT 必填，填一条随机长串（下面这条生成 32 字节）：
+node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
+
+# 2) 只给手工探针脚本读的变量（dotenv 只加载 .env，不读 .dev.vars）
+cp .env.example .env
+```
+
+| 文件 | 谁读 | 变量 |
+| --- | --- | --- |
+| `.dev.vars` | `functions/` 运行时：`npm run dev:full`（`wrangler pages dev`）与线上 Pages 的环境变量 | `PRIVACY_SALT`（必填）、`BANGUMI_TOKEN`（可选） |
+| `.env` | 只有 `scripts/probe-search.ts`（`import 'dotenv/config'`） | `VITE_BANGUMI_ACCESS_TOKEN`、`VITE_BANGUMI_USER_AGENT` |
+
+- **`PRIVACY_SALT` 必填**：`/api/save` 与 `/api/template/create` 用它加盐哈希 IP，用作匿名统计的去重键。缺失时这两条写入直接 `500` 拒绝（不提供硬编码兜底盐——固定盐等于把 IPv4 哈希变成可穷举）。换盐等于换一套哈希，历史行无法再与新行关联。
+- **`BANGUMI_TOKEN` 可选**：`/api/search` 转发到 Bangumi 时带上的令牌；留空则走匿名额度，更容易被限流（429）。申请入口：bangumi.tv → 设置 → 个人令牌。
+- **`.env` 里的 `VITE_*` 是旧命名的遗留**：前端只调 `/api/search`，bundle 已不再读 `import.meta.env`，所以不建 `.env` 也能正常 `npm run dev` / `npm run build`；只有跑 `npx tsx scripts/probe-search.ts` 时才用得上（脚本按 `BANGUMI_TOKEN` → `VITE_BANGUMI_ACCESS_TOKEN` 取 token，两个文件都可以用 `export` 方式喂给它）。
+- 只跑 `npm run dev`（纯 vite）时 `/api/*` 由 `vite.config.ts` 代理到线上 `https://oshigrid.me`，本地 Functions 与 `.dev.vars` 都不参与；要改后端请用 `npm run dev:full`。
+
 ### 数据库迁移 (可选 - 仅供自行部署)
 如果你需要使用“数据收集”功能 (Cloudflare D1):
 1. 创建 D1 数据库: `npx wrangler d1 create anime-grid-db`
 2. 应用 Schema: `npx wrangler d1 execute anime-grid-db --file=./schema.sql`
+3. 本地跑 `npm run dev:full` 时，`save` / `stats` 需要本地 D1 有表：`npx wrangler d1 migrations apply anime-grid-db --local`
 
 ## 🛠️ 如何添加新模板
 
