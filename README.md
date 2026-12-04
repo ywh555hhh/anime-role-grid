@@ -89,6 +89,15 @@ npm run dev
 }
 ```
 
+## 🧹 已删除的历史文件
+
+下面两处历史遗留已从工作区删除（内容仍可从 git 历史检出：`git log --all -- legacy_html` / `git show <commit>:src/components/HelloWorld.vue`）：
+
+- `legacy_html/`：v1 的纯 HTML/JS 版本（`legacy_html/html/*.js|html|less`）。Vue 3 重写后无任何引用，且 `legacy_html/html/index.html` 与线上入口 `index.html` 同名，容易误认成线上页面。线上入口始终是根目录 `index.html` + `src/`。
+- `src/components/HelloWorld.vue`：`create-vue` 脚手架自带的示例组件，从未被 `App.vue` 或路由引用。
+
+回归守卫：`tests/dead-code-removal.test.ts` 会静态扫描源码/配置，只要有人再引用这两个名字，`npx vitest run` 就会变红。（同类的 `src_legacy_backup/` 仍在仓库里，属独立评估项，不在本次清理范围。）
+
 ## 📚 文档
 
 详细的开发文档、技术方案和运营报告请查阅：[Documentation](./docs/README.md)
