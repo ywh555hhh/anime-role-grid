@@ -102,6 +102,19 @@ npm run dev
 
 详细的开发文档、技术方案和运营报告请查阅：[Documentation](./docs/README.md)
 
+## 🔎 手工探针
+
+Bangumi 搜索（真实 api.bgm.tv，需要 token 与网络，不进 CI）：
+
+```bash
+npx tsx scripts/probe-search.ts              # 跑全部用例（人物/角色/动画/游戏/漫画/小说/音乐/特摄 + 年份过滤）
+npx tsx scripts/probe-search.ts --case anime --limit 5
+npx tsx scripts/probe-search.ts --json out.json
+```
+
+token 读 `BANGUMI_TOKEN`，回退到 `VITE_BANGUMI_ACCESS_TOKEN`；任意用例 HTTP 失败或 0 命中时退出码为 1。
+能 mock 的逻辑都在 `tests/` 用 vitest 覆盖，不靠这个脚本。
+
 ## 📄 协议
 
 MIT License
