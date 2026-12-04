@@ -12,7 +12,8 @@
  * - **手动跟随重定向**：每一跳都重新过白名单，白名单站点 302 到任意主机时不会出网
  * - **只回图片**：Content-Type 必须命中图片白名单，否则 415（避免同源 HTML 文档注入）
  * - **体积上限**：声明或实际超过 8 MiB 的响应被拒/截断
- * - **边缘缓存**：图片内容不可变，缓存一年，回源次数接近 0
+ * - **边缘缓存**：图片内容不可变，缓存一年，回源次数接近 0；
+ *   缓存键带版本号，命中后重做 content-type / 体积检查（旧条目不得绕过检查）
  * - **不发送 Referer**：Bangumi 图片无防盗链，也避免向第三方泄露本站地址
  * - **强制 https**：避免上游返回 http 造成混合内容
  * - **不返回 CORS 头**：本接口只服务同源页面，同源请求不需要也不应该开放跨域读取
@@ -77,6 +78,19 @@ const CONTENT_TYPE_ALIASES: Record<string, string> = {
  * 同时挡住「用超大响应拖垮边缘节点 / 打爆缓存」的玩法。
  */
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024
+
+/**
+ * 边缘缓存键的版本号。
+ *
+ * 为什么必须带版本：升级前的缓存键就是 `img-cache.internal/<encodeURIComponent(url)>`，
+ * 而旧实现把上游 `Content-Type` 原样透传、还缓存一年 —— 里面可能躺着
+ * `text/html` / `image/svg+xml` 条目。键不变的话，这轮加的 content-type 检查
+ * 对老条目完全无效（命中就 `return cached`，等于给同源文档开了一条绕过路）。
+ * 换版本 = 新代码根本不会读到旧条目，旧条目自然过期淘汰。
+ * 与 `shared/stats-publish.ts` 的 `STATS_SNAPSHOT_VERSION` 同一思路：
+ * 「缓存里存的东西的语义变了」就升版本。
+ */
+const IMG_CACHE_VERSION = 'v2'
 
 /**
  * 判断主机名是否在允许回源的白名单内。
@@ -247,6 +261,46 @@ function capBody(
 
 
 
+/**
+ * 命中缓存后的复检结果：要么返回可用的响应，要么是拒绝响应。
+ */
+type CacheVerdict =
+    | { ok: true; response: Response }
+    | { ok: false; rejection: Response }
+
+/**
+ * 命中边缘缓存后重新做一遍内容检查。
+ *
+ * 为什么不直接 `return cached`：缓存是持久的，头部可以来自旧版本或被投毒的写入。
+ * 缓存命中也必须与回源路径同一套规则 —— 非图片类型 415（绝不以同源文档身份返回），
+ * 声明超限 413。合法条目也用固定头部重建，确保 `nosniff` 一定在、
+ * `Content-Type` 一定是归一后的图片类型。
+ */
+function inspectCachedImage(cached: Response): CacheVerdict {
+    const contentType = normalizeImageType(cached.headers.get('Content-Type'))
+    if (!contentType) {
+        return { ok: false, rejection: apiError(415, 'unsupported_content_type') }
+    }
+
+    const declaredLength = parseContentLength(cached.headers.get('Content-Length'))
+    if (declaredLength !== null && declaredLength > MAX_IMAGE_BYTES) {
+        return { ok: false, rejection: apiError(413, 'upstream_too_large') }
+    }
+
+    if (!cached.body) {
+        return { ok: false, rejection: apiError(502, 'upstream_empty_body') }
+    }
+
+    const headers = new Headers()
+    headers.set('Content-Type', contentType)
+    if (declaredLength !== null) headers.set('Content-Length', String(declaredLength))
+    headers.set('Cache-Control', `public, max-age=${CACHE_SECONDS}, immutable`)
+    headers.set('X-Content-Type-Options', 'nosniff')
+    headers.set('X-Image-Proxy', 'anime-role-grid')
+
+    return { ok: true, response: new Response(cached.body, { status: 200, headers }) }
+}
+
 export const onRequestGet: PagesFunction = async (context) => {
     let requestUrl: URL
     try {
@@ -269,14 +323,21 @@ export const onRequestGet: PagesFunction = async (context) => {
     const upstreamUrl = target.toString()
 
     const cache = caches.default
-    // 用独立的内部域名做缓存键，与本站其它缓存隔离
+    // 用独立的内部域名做缓存键，与本站其它缓存隔离。
+    // 键里带版本：旧版本写入的 `text/html` 条目不会被新代码读到。
     const cacheKey = new Request(
-        `https://img-cache.internal/${encodeURIComponent(upstreamUrl)}`,
+        `https://img-cache.internal/${IMG_CACHE_VERSION}/${encodeURIComponent(upstreamUrl)}`,
         { method: 'GET' },
     )
 
     const cached = await cache.match(cacheKey)
-    if (cached) return cached
+    if (cached) {
+        const verdict = inspectCachedImage(cached)
+        if (verdict.ok) return verdict.response
+        // 坏条目不再以本站文档身份返回；顺手删掉，避免反复命中。
+        context.waitUntil(cache.delete(cacheKey).catch(() => undefined))
+        return verdict.rejection
+    }
 
     // 整条重定向链共用同一个超时预算：跳数再多也不会把总耗时拖到 N 倍
     const outcome = await fetchUpstream(target, AbortSignal.timeout(UPSTREAM_TIMEOUT_MS))

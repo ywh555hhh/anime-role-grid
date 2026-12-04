@@ -76,9 +76,10 @@ function stubFetch(handlers: Array<(url: string) => Response>) {
     }) as typeof globalThis.fetch
 }
 
-/** 最小的 Cache API 桩：本组用例全部用唯一 URL，只需要 match 落空 / put 不报错 */
+/** 最小的 Cache API 桩：内存 Map，支持 match / put / delete */
 class FakeCache {
     store = new Map<string, Response>()
+    deleted: string[] = []
     async match(req: Request): Promise<Response | undefined> {
         const hit = this.store.get(req.url)
         return hit?.clone()
@@ -86,7 +87,17 @@ class FakeCache {
     async put(req: Request, res: Response): Promise<void> {
         this.store.set(req.url, res.clone())
     }
+    async delete(req: Request): Promise<boolean> {
+        this.deleted.push(req.url)
+        return this.store.delete(req.url)
+    }
 }
+
+/** 构造一个缓存键（与原实现/新采用的格式一致，便于预置条目） */
+const cacheKeyFor = (upstreamUrl: string, version?: string) =>
+    version
+        ? `https://img-cache.internal/${version}/${encodeURIComponent(upstreamUrl)}`
+        : `https://img-cache.internal/${encodeURIComponent(upstreamUrl)}`
 
 /** 每个用例独享的缓存桩；断言「错误响应不会被写进边缘缓存」时要用 */
 let cacheStore: FakeCache
@@ -328,5 +339,109 @@ describe('/api/img 白名单内跳转', () => {
         expect(res.headers.get('X-Content-Type-Options')).toBe('nosniff')
         expect(res.headers.get('Cache-Control')).toContain('immutable')
         expect(calls).toHaveLength(1)
+    })
+})
+
+// ---------------------------------------------------------------- 边缘缓存
+
+describe('/api/img 边缘缓存的旧条目', () => {
+    const IMG_URL = 'https://lain.bgm.tv/pic/crt/l/00/71/10452_crt_UusO7.jpg'
+
+    it('缓存键带版本号：写进缓存的不是旧格式的键', async () => {
+        stubFetch([() => imageResponse()])
+
+        await proxy(IMG_URL)
+
+        expect(cacheStore.store.has(cacheKeyFor(IMG_URL))).toBe(false)
+        expect(cacheStore.store.has(cacheKeyFor(IMG_URL, 'v2'))).toBe(true)
+    })
+
+    it('旧键里预置的 text/html 条目 → 新代码不返回它，正常回源', async () => {
+        // 旧实现的原样透传 + 一年缓存：这条记录会以同源文档身份被返回
+        cacheStore.store.set(
+            cacheKeyFor(IMG_URL),
+            new Response('<!doctype html><script>alert(1)</script>', {
+                status: 200,
+                headers: { 'Content-Type': 'text/html' },
+            }),
+        )
+        stubFetch([() => imageResponse()])
+
+        const res = await proxy(IMG_URL)
+
+        expect(res.status).toBe(200)
+        expect(res.headers.get('Content-Type')).toBe('image/png')
+        expect(await res.text()).not.toContain('<script>')
+        expect(calls).toHaveLength(1)
+        // 旧键根本没被读取，自然也不会被删除
+        expect(cacheStore.store.has(cacheKeyFor(IMG_URL))).toBe(true)
+    })
+
+    it('新键命中 text/html → 415，不把缓存里的页面当图片返回', async () => {
+        cacheStore.store.set(
+            cacheKeyFor(IMG_URL, 'v2'),
+            new Response('<!doctype html><script>alert(1)</script>', {
+                status: 200,
+                headers: { 'Content-Type': 'text/html' },
+            }),
+        )
+
+        const res = await proxy(IMG_URL)
+
+        expect(res.status).toBe(415)
+        expect(await res.text()).toContain('unsupported_content_type')
+        // 零回源；坏条目被删掉，不会反复命中
+        expect(calls).toHaveLength(0)
+        expect(cacheStore.store.has(cacheKeyFor(IMG_URL, 'v2'))).toBe(false)
+        expect(cacheStore.deleted).toContain(cacheKeyFor(IMG_URL, 'v2'))
+    })
+
+    it('新键命中 image/svg+xml → 415', async () => {
+        cacheStore.store.set(
+            cacheKeyFor(IMG_URL, 'v2'),
+            new Response('<svg onload="alert(1)"></svg>', {
+                status: 200,
+                headers: { 'Content-Type': 'image/svg+xml' },
+            }),
+        )
+
+        const res = await proxy(IMG_URL)
+
+        expect(res.status).toBe(415)
+        expect(calls).toHaveLength(0)
+    })
+
+    it('新键命中声明超限的 Content-Length → 413，不泄露缓存体', async () => {
+        cacheStore.store.set(
+            cacheKeyFor(IMG_URL, 'v2'),
+            new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), {
+                status: 200,
+                headers: { 'Content-Type': 'image/png', 'Content-Length': String(9 * 1024 * 1024) },
+            }),
+        )
+
+        const res = await proxy(IMG_URL)
+
+        expect(res.status).toBe(413)
+        expect(await res.text()).toContain('upstream_too_large')
+        expect(calls).toHaveLength(0)
+    })
+
+    it('新键命中合法图片 → 直接返回，零回源，并补上 nosniff', async () => {
+        cacheStore.store.set(
+            cacheKeyFor(IMG_URL, 'v2'),
+            new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), {
+                status: 200,
+                headers: { 'Content-Type': 'image/png; charset=binary' },
+            }),
+        )
+
+        const res = await proxy(IMG_URL)
+
+        expect(res.status).toBe(200)
+        expect(res.headers.get('Content-Type')).toBe('image/png')
+        expect(res.headers.get('X-Content-Type-Options')).toBe('nosniff')
+        expect((await res.arrayBuffer()).byteLength).toBe(4)
+        expect(calls).toHaveLength(0)
     })
 })
