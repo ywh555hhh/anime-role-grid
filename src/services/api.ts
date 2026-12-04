@@ -8,10 +8,19 @@ import type { BgmSearchResultItem } from '~/types'
 export const api = {
     // --- Grid Operations ---
 
-    async saveGrid(payload: SaveGridPayload): Promise<{ success: boolean; id?: string }> {
+    /**
+     * @param idempotencyKey 同一份存档重试时原样重发，服务端据此去重（不双写）；
+     *                       没有它就退化成旧行为（每次新 id）。
+     */
+    async saveGrid(
+        payload: SaveGridPayload,
+        idempotencyKey?: string,
+    ): Promise<{ success: boolean; id?: string; duplicate?: boolean }> {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+        if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey
         const res = await fetch('/api/save', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers,
             body: JSON.stringify(payload),
         })
         if (!res.ok) {

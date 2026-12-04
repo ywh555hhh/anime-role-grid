@@ -28,6 +28,12 @@ const MAX_TITLE_LENGTH = 100;
 const MAX_STORED_URL_LENGTH = 2048;
 
 /**
+ * 幂等键格式（客户端生成，重试时原样重发）。
+ * 只允许 URL 安全字符，长度限定在 8~64：既能容纳 UUID，也能挡住任意长字符串。
+ */
+const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9_-]{8,64}$/;
+
+/**
  * zod 的「粗筛」上限：只用来挡住异常大的单字段，
  * 真正落库前还会用上面的常量截断。给 data:image 留出请求体上限的空间。
  */
@@ -292,6 +298,15 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
 
         const { templateId, customTitle, items }: SaveRequest = validation.data;
 
+        // 幂等键：可选（旧客户端没有），有就必须合法。
+        // 匿名写库没有登录态，网络超时后客户端重试会再写一条一模一样的存档；
+        // 带同一个 Idempotency-Key 的重试由服务端收敛到同一行 saves。
+        const rawIdempotencyKey = request.headers.get('Idempotency-Key');
+        if (rawIdempotencyKey !== null && !IDEMPOTENCY_KEY_PATTERN.test(rawIdempotencyKey)) {
+            return jsonResponse(400, { error: 'Invalid Idempotency-Key' });
+        }
+        const idempotencyKey = rawIdempotencyKey;
+
         // 1. Collect Metadata
         const ip = request.headers.get('CF-Connecting-IP') || '0.0.0.0';
         const userAgent = request.headers.get('User-Agent');
@@ -310,7 +325,24 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
             );
         }
 
-        // 3. 模板与槽位服务端校验：不存在 / 越界一律在写库前拒绝。
+        // 3. 幂等：同一个 key 已经落过库就直接返回原来的 id（不再写一行）。
+        //    必须放在限流之后，保证匿名请求不能靠重复 key 绕过限流去打 D1。
+        if (idempotencyKey) {
+            const existing = await env.DB.prepare(
+                'SELECT id, template_id FROM saves WHERE idempotency_key = ?'
+            )
+                .bind(idempotencyKey)
+                .first<{ id: string; template_id: string }>();
+            if (existing) {
+                if (existing.template_id !== templateId) {
+                    // key 被复用到另一份存档：拒绝，避免把 A 的 id 当 B 的结果返回
+                    return jsonResponse(409, { error: 'Idempotency-Key reused for a different template' });
+                }
+                return jsonResponse(200, { success: true, id: existing.id, duplicate: true });
+            }
+        }
+
+        // 4. 模板与槽位服务端校验：不存在 / 越界一律在写库前拒绝。
         //    slot_label 也改为从模板定义取，不再采信客户端提交的标签。
         const slotLabels = await resolveTemplateSlotLabels(env, templateId);
         if (!slotLabels) {
@@ -320,27 +352,28 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
             return jsonResponse(400, { error: 'Slot index out of range' });
         }
 
-        // 4. Compute Privacy Data
+        // 5. Compute Privacy Data
         const userHash = await generateUserHash(ip, env);
         const deviceType = getDeviceType(userAgent);
 
-        // 5. Generate ID
+        // 6. Generate ID
         const saveId = crypto.randomUUID();
 
-        // 6. Prepare Database Ops
+        // 7. Prepare Database Ops
         const statements = [];
 
         // Insert Main Record with Analytics Data
         statements.push(
             env.DB.prepare(
-                'INSERT INTO saves (id, template_id, custom_title, user_hash, device_type, referer) VALUES (?, ?, ?, ?, ?, ?)'
+                'INSERT INTO saves (id, template_id, custom_title, user_hash, device_type, referer, idempotency_key) VALUES (?, ?, ?, ?, ?, ?, ?)'
             ).bind(
                 saveId,
                 templateId,
                 customTitle ? clampText(customTitle, MAX_TITLE_LENGTH) : null,
                 userHash,
                 deviceType,
-                referer || null
+                referer || null,
+                idempotencyKey
             )
         );
 
@@ -389,7 +422,25 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
 
         // Execute
         if (statements.length > 0) {
-            await env.DB.batch(statements);
+            try {
+                await env.DB.batch(statements);
+            } catch (e: any) {
+                // 并发重试：两个请求同时通过了上面的存在性查询，后到的那个会在
+                // 唯一索引上失败（整个 batch 是事务，items 也不会写进去）。
+                // 这时把先落库的那一行返回给客户端，结果与命中已有记录一致。
+                const conflict = idempotencyKey && /UNIQUE constraint failed: saves\.idempotency_key/i.test(String(e?.message));
+                if (!conflict) throw e;
+
+                const existing = await env.DB.prepare(
+                    'SELECT id, template_id FROM saves WHERE idempotency_key = ?'
+                )
+                    .bind(idempotencyKey)
+                    .first<{ id: string; template_id: string }>();
+                if (existing && existing.template_id === templateId) {
+                    return jsonResponse(200, { success: true, id: existing.id, duplicate: true });
+                }
+                throw e;
+            }
         }
 
         return jsonResponse(200, { success: true, id: saveId });

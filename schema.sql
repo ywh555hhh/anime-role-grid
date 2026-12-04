@@ -16,6 +16,7 @@ CREATE TABLE saves (
     user_hash TEXT,               -- NEW: Unique User ID (Anonymized)
     device_type TEXT,             -- NEW: Mobile / Desktop
     referer TEXT,                 -- NEW: Traffic Source
+    idempotency_key TEXT,         -- NEW: 客户端幂等键，重试不双写（from 0006）
     created_at INTEGER DEFAULT (strftime('%s', 'now'))
 );
 
@@ -67,6 +68,8 @@ CREATE TABLE snapshot_cache (
 -- INDEXES
 CREATE INDEX idx_saves_template ON saves(template_id);
 CREATE INDEX idx_saves_user ON saves(user_hash);
+-- 幂等键唯一索引（部分索引：不约束历史 NULL 行，from 0006）
+CREATE UNIQUE INDEX idx_saves_idempotency_key ON saves(idempotency_key) WHERE idempotency_key IS NOT NULL;
 CREATE INDEX idx_items_char ON save_items(character_name);
 CREATE INDEX idx_items_label ON save_items(slot_label);
 CREATE INDEX idx_items_bangumi_id ON save_items(bangumi_id);
