@@ -10,6 +10,8 @@
  * 设计要点：
  * - **域名白名单**：只允许回源 Bangumi 的图片主机，避免本接口沦为任意 URL 的开放代理（SSRF）
  * - **手动跟随重定向**：每一跳都重新过白名单，白名单站点 302 到任意主机时不会出网
+ * - **只回图片**：Content-Type 必须命中图片白名单，否则 415（避免同源 HTML 文档注入）
+ * - **体积上限**：声明或实际超过 8 MiB 的响应被拒/截断
  * - **边缘缓存**：图片内容不可变，缓存一年，回源次数接近 0
  * - **不发送 Referer**：Bangumi 图片无防盗链，也避免向第三方泄露本站地址
  * - **强制 https**：避免上游返回 http 造成混合内容
@@ -44,6 +46,36 @@ const UPSTREAM_UA = 'AnimeRoleGrid/1.0 (+https://oshigrid.me)'
  * 否则用户的 <img> 会一直挂着转圈，而不是快速显示为裂图。
  */
 const UPSTREAM_TIMEOUT_MS = 20_000
+
+/**
+ * 允许透传给浏览器的图片类型（精确匹配，参数已在 normalizeImageType 里剥掉）。
+ *
+ * 为什么要有这份白名单：本接口与站点**同源**。若把上游的 `Content-Type`
+ * 原样透传，`text/html` 就会让「导航到 /api/img?url=...」变成一次同源文档渲染，
+ * 上游（或上游被投毒的响应）因此获得在本站执行脚本的入口。
+ * `nosniff` 只是浏览器侧的兜底，服务端必须先把非图片拒掉。
+ */
+const ALLOWED_IMAGE_TYPES = new Set([
+    'image/jpeg',
+    'image/png',
+    'image/webp',
+    'image/gif',
+    'image/avif',
+])
+
+/** 常见但非标准的图片类型写法，归一后再过白名单 */
+const CONTENT_TYPE_ALIASES: Record<string, string> = {
+    'image/jpg': 'image/jpeg',
+    'image/pjpeg': 'image/jpeg',
+    'image/x-png': 'image/png',
+}
+
+/**
+ * 单张图片体积上限（8 MiB）。
+ * Bangumi 的封面/角色图通常只有几百 KB，8 MiB 足够宽松，
+ * 同时挡住「用超大响应拖垮边缘节点 / 打爆缓存」的玩法。
+ */
+const MAX_IMAGE_BYTES = 8 * 1024 * 1024
 
 /**
  * 判断主机名是否在允许回源的白名单内。
@@ -159,6 +191,59 @@ async function fetchUpstream(
     return { kind: 'too-many-redirects' }
 }
 
+/**
+ * 把上游 `Content-Type` 归一成白名单内的图片类型；不是图片则返回 null。
+ *
+ * `image/png; charset=binary` → `image/png`；`image/jpg` → `image/jpeg`。
+ * 缺失、空值、非图片类型一律返回 null（调用方回 415）。
+ */
+function normalizeImageType(raw: string | null): string | null {
+    if (!raw) return null
+
+    const [essence] = raw.split(';', 1)
+    const type = (essence ?? '').trim().toLowerCase()
+    const normalized = CONTENT_TYPE_ALIASES[type] ?? type
+
+    return ALLOWED_IMAGE_TYPES.has(normalized) ? normalized : null
+}
+
+/**
+ * 解析 `Content-Length`：缺失或非法返回 null（无法预检，交给流式上限兜底）。
+ */
+function parseContentLength(raw: string | null): number | null {
+    if (!raw) return null
+
+    const value = Number(raw)
+    return Number.isFinite(value) && value >= 0 ? value : null
+}
+
+/**
+ * 给响应体套一个字节上限。
+ *
+ * 只看 `Content-Length` 不够：它可以缺失，也可以撒谎（分块传输）。
+ * 真正可靠的防线是边转发边计数，超限就中断流——宁可让用户看到裂图，
+ * 也不要把任意大小的响应搬进边缘节点和缓存。
+ */
+function capBody(
+    body: ReadableStream<Uint8Array>,
+    limit: number,
+): ReadableStream<Uint8Array> {
+    let received = 0
+
+    return body.pipeThrough(
+        new TransformStream<Uint8Array, Uint8Array>({
+            transform(chunk, controller) {
+                received += chunk.byteLength
+                if (received > limit) {
+                    controller.error(new Error('Upstream image exceeds size limit'))
+                    return
+                }
+                controller.enqueue(chunk)
+            },
+        }),
+    )
+}
+
 function jsonError(
     status: number,
     error: string,
@@ -225,17 +310,37 @@ export const onRequestGet: PagesFunction = async (context) => {
         })
     }
 
-    const headers = new Headers()
-    headers.set('Content-Type', upstream.headers.get('Content-Type') || 'image/jpeg')
+    // 只放行真正的图片：同源代理不能把上游 HTML/SVG 变成「本站文档」。
+    const contentType = normalizeImageType(upstream.headers.get('Content-Type'))
+    if (!contentType) {
+        // 丢掉响应体，别把文档留在连接里
+        await upstream.body?.cancel().catch(() => undefined)
+        return jsonError(415, 'Upstream is not a supported image type')
+    }
 
-    const contentLength = upstream.headers.get('Content-Length')
-    if (contentLength) headers.set('Content-Length', contentLength)
+    // 体积预检：声明就超限的直接拒，连读都不读
+    const declaredLength = parseContentLength(upstream.headers.get('Content-Length'))
+    if (declaredLength !== null && declaredLength > MAX_IMAGE_BYTES) {
+        await upstream.body?.cancel().catch(() => undefined)
+        return jsonError(413, 'Upstream image is too large')
+    }
+
+    if (!upstream.body) {
+        return jsonError(502, 'Upstream returned no body')
+    }
+
+    const headers = new Headers()
+    headers.set('Content-Type', contentType)
+    if (declaredLength !== null) headers.set('Content-Length', String(declaredLength))
 
     headers.set('Cache-Control', `public, max-age=${CACHE_SECONDS}, immutable`)
     headers.set('X-Content-Type-Options', 'nosniff')
     headers.set('X-Image-Proxy', 'anime-role-grid')
 
-    const response = new Response(upstream.body, { status: 200, headers })
+    const response = new Response(capBody(upstream.body, MAX_IMAGE_BYTES), {
+        status: 200,
+        headers,
+    })
 
     // 写入边缘缓存；失败也不影响本次响应
     const forCache = response.clone()

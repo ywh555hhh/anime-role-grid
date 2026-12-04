@@ -6,11 +6,12 @@
  * 于是 `lain.bgm.tv` 只要能返回一个 302，就能把边缘节点带去任意主机（任意出网 / SSRF）。
  * 现在改成 `redirect: 'manual'` + 每一跳重新过白名单 + 限跳数。
  *
- * 这个文件守住四件事：
+ * 这个文件守住五件事：
  *   1. 白名单站点 302 到站外主机 → 只发生一次 fetch，且不产生任何站外请求
  *   2. 带凭据（`user:pass@`）或非默认端口的 URL 在请求前就被拒
  *   3. 白名单内部的跳转仍然可用（302 相对路径 + 绝对路径），且每一跳都是白名单 URL
  *   4. 跳转次数超限时停下，不会无限回源
+ *   5. 只有图片类型能穿过代理（`text/html` / `image/svg+xml` 415），且响应体有体积上限
  *
  * 为什么用 node 环境：这是服务端模块，要真实用到 `fetch` / `AbortSignal.timeout`。
  * 为什么放 tests/：functions/ 依赖 @cloudflare/workers-types 的全局类型，
@@ -31,10 +32,31 @@ let calls: FetchCall[] = []
 let originalFetch: typeof globalThis.fetch
 
 /** 用一张 1x1 PNG 冒充上游图片 */
-function imageResponse(): Response {
+function imageResponse(extraHeaders: Record<string, string> = {}): Response {
     return new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), {
         status: 200,
-        headers: { 'Content-Type': 'image/png' },
+        headers: { 'Content-Type': 'image/png', ...extraHeaders },
+    })
+}
+
+/** 模拟「上游被投毒 / 走错路径」时返回的文档 */
+function documentResponse(contentType: string, body = '<!doctype html><script>alert(1)</script>'): Response {
+    return new Response(body, { status: 200, headers: { 'Content-Type': contentType } })
+}
+
+/**
+ * 分块响应体：用来验证「不靠 Content-Length 也能挡住超大响应」。
+ */
+function chunkedStream(chunks: number[]): ReadableStream<Uint8Array> {
+    let index = 0
+    return new ReadableStream<Uint8Array>({
+        pull(controller) {
+            if (index >= chunks.length) {
+                controller.close()
+                return
+            }
+            controller.enqueue(new Uint8Array(chunks[index++]))
+        },
     })
 }
 
@@ -66,6 +88,9 @@ class FakeCache {
     }
 }
 
+/** 每个用例独享的缓存桩；断言「错误响应不会被写进边缘缓存」时要用 */
+let cacheStore: FakeCache
+
 const pending: Promise<unknown>[] = []
 const ctx = (target: string) => ({
     request: new Request(`https://oshigrid.me/api/img?url=${encodeURIComponent(target)}`),
@@ -91,7 +116,8 @@ async function expectRejected(target: string, status: number) {
 beforeEach(() => {
     calls = []
     originalFetch = globalThis.fetch
-    ;(globalThis as unknown as { caches: unknown }).caches = { default: new FakeCache() }
+    cacheStore = new FakeCache()
+    ;(globalThis as unknown as { caches: unknown }).caches = { default: cacheStore }
 })
 
 afterEach(() => {
@@ -167,6 +193,91 @@ describe('/api/img 目标地址校验', () => {
         }
 
         expect(calls).toHaveLength(0)
+    })
+})
+
+describe('/api/img 响应类型与体积', () => {
+    it('上游返回 text/html 时 415，不把同源 HTML 透传出去', async () => {
+        stubFetch([() => documentResponse('text/html; charset=utf-8')])
+
+        const res = await proxy('https://lain.bgm.tv/pic/crt/l/trap.html')
+
+        expect(res.status).toBe(415)
+        expect(res.headers.get('Content-Type')).toContain('application/json')
+        // ★ 核心断言：响应体里没有上游文档，导航到代理 URL 也拿不到可执行的 HTML
+        expect(await res.text()).not.toContain('doctype')
+        // 错误响应不能被缓存成「这张图就是 HTML」
+        expect(cacheStore.store.size).toBe(0)
+    })
+
+    it('image/svg+xml 被拒（SVG 可以内嵌脚本）', async () => {
+        stubFetch([() => documentResponse('image/svg+xml')])
+
+        const res = await proxy('https://lain.bgm.tv/pic/crt/l/trap.svg')
+
+        expect(res.status).toBe(415)
+        expect(cacheStore.store.size).toBe(0)
+    })
+
+    it('缺失 Content-Type 时按非图片处理（不再默认成 image/jpeg）', async () => {
+        stubFetch([() => new Response(new Uint8Array([0x89, 0x50]))])
+
+        const res = await proxy('https://lain.bgm.tv/pic/crt/l/no-type')
+
+        expect(res.status).toBe(415)
+    })
+
+    it('image/png 正常通过：参数被剥离、保留 nosniff', async () => {
+        stubFetch([() => imageResponse({ 'Content-Type': 'image/png; charset=binary' })])
+
+        const res = await proxy('https://lain.bgm.tv/pic/crt/l/69/75/184752_crt_5f85k.jpg')
+
+        expect(res.status).toBe(200)
+        expect(res.headers.get('Content-Type')).toBe('image/png')
+        expect(res.headers.get('X-Content-Type-Options')).toBe('nosniff')
+    })
+
+    it('非标准写法 image/jpg 归一成 image/jpeg 后仍可用（不误伤图片）', async () => {
+        stubFetch([() => imageResponse({ 'Content-Type': 'image/jpg' })])
+
+        const res = await proxy('https://lain.bgm.tv/pic/crt/l/00/71/10452_crt_UusO7.jpg')
+
+        expect(res.status).toBe(200)
+        expect(res.headers.get('Content-Type')).toBe('image/jpeg')
+    })
+
+    it('Content-Length 超限时直接 413，不缓存', async () => {
+        stubFetch([
+            () =>
+                new Response(new Uint8Array([0x89, 0x50]), {
+                    status: 200,
+                    headers: {
+                        'Content-Type': 'image/png',
+                        'Content-Length': String(9 * 1024 * 1024),
+                    },
+                }),
+        ])
+
+        const res = await proxy('https://lain.bgm.tv/pic/crt/l/huge.jpg')
+
+        expect(res.status).toBe(413)
+        expect(cacheStore.store.size).toBe(0)
+    })
+
+    it('Content-Length 缺失时，流式体积超限会中断响应体', async () => {
+        stubFetch([
+            () =>
+                new Response(chunkedStream([3 * 1024 * 1024, 3 * 1024 * 1024, 3 * 1024 * 1024]), {
+                    status: 200,
+                    headers: { 'Content-Type': 'image/png' },
+                }),
+        ])
+
+        const res = await proxy('https://lain.bgm.tv/pic/crt/l/chunked.jpg')
+
+        expect(res.status).toBe(200)
+        // 超过 8 MiB 后流被中断：读取完整响应体会失败，而不是把 9 MiB 全都搬进来
+        await expect(res.arrayBuffer()).rejects.toThrow()
     })
 })
 
