@@ -91,10 +91,15 @@ cp .env.example .env
 - 只跑 `npm run dev`（纯 vite）时 `/api/*` 由 `vite.config.ts` 代理到线上 `https://oshigrid.me`，本地 Functions 与 `.dev.vars` 都不参与；要改后端请用 `npm run dev:full`。
 
 ### 数据库迁移 (可选 - 仅供自行部署)
-如果你需要使用“数据收集”功能 (Cloudflare D1):
-1. 创建 D1 数据库: `npx wrangler d1 create anime-grid-db`
-2. 应用 Schema: `npx wrangler d1 execute anime-grid-db --file=./schema.sql`
-3. 本地跑 `npm run dev:full` 时，`save` / `stats` 需要本地 D1 有表：`npx wrangler d1 migrations apply anime-grid-db --local`
+如果你需要使用“数据收集”功能 (Cloudflare D1)，建库方式**二选一，不要叠加**：
+
+- **新库（推荐）**：`npx wrangler d1 create anime-grid-db` → `npx wrangler d1 execute anime-grid-db --file=./schema.sql`。
+  `schema.sql` 已经是「基表 + 全部迁移」的最终形态（`tests/schema-migration-parity.test.ts` 守着两边一致），
+  再跑一遍 `migrations apply` 会在 `0001` / `0006` / `0007` 的 `ALTER TABLE … ADD COLUMN` 上报 `duplicate column name`。
+- **已有数据的库**：只跑增量迁移 `npx wrangler d1 migrations apply anime-grid-db`（`schema.sql` 开头会 DROP 表，不要对线上库用）。
+
+本地跑 `npm run dev:full` 时，`save` / `stats` 需要本地 D1 有表：按上面任选一种对 `--local` 执行即可
+（例如 `npx wrangler d1 execute anime-grid-db --local --file=./schema.sql`）。
 
 ## 🛠️ 如何添加新模板
 

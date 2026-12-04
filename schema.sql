@@ -1,6 +1,14 @@
 -- MASTER SCHEMA
+-- 这是「基表 + 全部迁移」的**最终形态**：用本文件建的新库，列集合必须与
+-- 「从基表依次回放 migrations/*.sql」完全一致（tests/schema-migration-parity.test.ts 守着）。
+-- 因此每加一条迁移，都要同步更新本文件，否则按 README 建的新库会缺列（曾漏掉
+-- 0007 的 saves.content_hash，导致 /api/save 一写就报 table saves has no column named content_hash）。
+--
 -- Combined from base + 0001_add_analytics_columns + 0002_add_custom_templates
--- + 0003_add_statistics_cache + 0004_add_snapshot_cache
+-- + 0003_add_statistics_cache + 0004_add_snapshot_cache + 0005_guard_custom_templates
+-- + 0006_add_save_idempotency + 0007_add_save_content_hash
+--
+-- 注意：本文件开头会 DROP 全部表，只适合建新库；已有数据的库请用 migrations 增量迁移。
 
 DROP TABLE IF EXISTS save_items;
 DROP TABLE IF EXISTS saves;
@@ -17,6 +25,7 @@ CREATE TABLE saves (
     device_type TEXT,             -- NEW: Mobile / Desktop
     referer TEXT,                 -- NEW: Traffic Source
     idempotency_key TEXT,         -- NEW: 客户端幂等键，重试不双写（from 0006）
+    content_hash TEXT,            -- NEW: 内容指纹，同 key 改了内容就 409（from 0007）
     created_at INTEGER DEFAULT (strftime('%s', 'now'))
 );
 
