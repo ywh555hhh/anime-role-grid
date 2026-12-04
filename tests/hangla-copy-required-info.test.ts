@@ -369,7 +369,7 @@ describe('/hangla 必需信息核对（限额 / 单位 / 不可逆警告）', ()
 
         // 2) 重置：提示条给出「撤销」出路
         await findButton(w, '重置')!.trigger('click')
-        await waitFor(() => w.text().includes('已重置为默认层级'))
+        await waitFor(() => w.text().includes('已重置'))
         expect(findButton(w, '撤销'), '重置后提示条上必须有撤销').toBeTruthy()
         expect(undoSteps(), '重置也必须进撤销栈').toBe(afterAdd + 1)
 

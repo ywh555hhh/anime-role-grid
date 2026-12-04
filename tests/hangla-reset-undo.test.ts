@@ -102,7 +102,7 @@ describe('/hangla 重置可撤销', () => {
 
         // ---- 误触重置 ----
         await findButton(wrapper, '重置')!.trigger('click')
-        expect(wrapper.text()).toContain('已重置为默认层级')
+        expect(wrapper.text()).toContain('已重置')
         expect(wrapper.text()).toContain('撤销')
         expect(wrapper.text()).not.toContain('我的自建层')
         // 默认层级会重新写回存档（去抖 300ms）
@@ -121,7 +121,7 @@ describe('/hangla 重置可撤销', () => {
         // 退出编辑态：层名在编辑态是 input 的 value，不在文本里
         await findButton(wrapper, '层级编辑')!.trigger('click')
         expect(wrapper.text()).toContain('我的自建层')
-        expect(wrapper.text()).toContain('已恢复重置前的榜单')
+        expect(wrapper.text()).toContain('已恢复')
 
         // 「刷新后仍保留」= 重新从 localStorage 装载到同样的榜
         wrapper.unmount()

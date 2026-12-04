@@ -316,11 +316,11 @@ function resetAll() {
     // 连记忆一起清：否则刷新一下旧榜又回来了，比不重置更困惑。
     // 撤销时 watch(tiers) 会把恢复后的榜单重新写回，所以刷新也还在。
     removeStored(STORE_KEYS.board)
-    showToast('已重置为默认层级', 6000, {
+    showToast('已重置', 6000, {
         label: '撤销',
         run: () => {
             undo()
-            showToast('已恢复重置前的榜单')
+            showToast('已恢复')
         },
     })
 }
