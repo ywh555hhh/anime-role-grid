@@ -33,6 +33,25 @@ const CACHE_ENTRY_TTL_SECONDS = 604800
 /** 返回给浏览器的缓存时长（秒）。取短值，让刷新能较快看到新数据 */
 const CLIENT_MAX_AGE_SECONDS = 300
 
+/**
+ * 统计接口只支持一个周期：`all`。
+ *
+ * 写入端 `workers/snapshot-refresh` 也只生成 `all`（见 refreshStats 的注释），
+ * 前端（TemplateStats / gridStore）实际只请求 `all`。
+ *
+ * 旧实现把 query 里的 `period` 原样拼进边缘缓存键和 statistics_cache 的主键，于是
+ * `?period=x1`、`?period=x2`…… 每个新值都会：边缘缓存 miss → 快照表 miss →
+ * 跑一次全量聚合 → 写入一行新快照。参数取值不受限，就能持续刷 D1 读写。
+ * 现在只认 `all`，其余值一律归一，缓存键与快照键因此只有一种。
+ */
+const STATS_PERIOD = 'all'
+
+/**
+ * templateId 允许的字符：内置模板（`classic`、`char_1x1`）与自定义模板（5 位字母数字）
+ * 都在这个范围内。校验格式同时保证它不会污染内部缓存键（例如含 `/`、`?` 的 id）。
+ */
+const TEMPLATE_ID_PATTERN = /^[A-Za-z0-9_]{1,64}$/
+
 /** 记录这份数据是什么时候取到的，用于判断缓存条目是否仍新鲜 */
 const HEADER_FETCHED_AT = 'x-snapshot-fetched-at'
 
@@ -51,14 +70,16 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
         } catch {
             return jsonError(400, 'Malformed request URL')
         }
-        const period = url.searchParams.get('period') || 'all'
-
         if (!templateId) {
             return jsonError(400, 'Missing template ID')
         }
+        if (!TEMPLATE_ID_PATTERN.test(templateId)) {
+            return jsonError(400, 'Invalid template ID')
+        }
 
+        // 请求里的 period 不参与任何键：见 STATS_PERIOD 的注释。
         const cache = caches.default
-        const cacheKey = new Request(`https://stats-cache.internal/${templateId}/${period}`, {
+        const cacheKey = new Request(`https://stats-cache.internal/${templateId}/${STATS_PERIOD}`, {
             method: 'GET',
         })
         const cached = await cache.match(cacheKey)
@@ -70,14 +91,16 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
 
         // 2) 取数：优先读快照表，没有/过期才按需重算
         try {
-            const { data, source } = await getStats(env, templateId, period)
+            const { data, source } = await getStats(env, templateId)
             const response = buildResponse(data, source)
-            await putCache(cacheKey, response)
+            // 空结果（模板还不存在）不写边缘缓存：模板第一次收到存档后应尽快显示统计，
+            // 而不是被 26 小时的新鲜窗口挡住。
+            if (source !== 'EMPTY') await putCache(cacheKey, response)
             return forClient(response, cached ? 'REFRESH' : 'MISS')
         } catch (error) {
             // 3) 取数失败 → 降级到旧快照，而不是报 500
             console.error(
-                `[Stats] 取数失败，尝试降级到旧快照 template=${templateId} period=${period}:`,
+                `[Stats] 取数失败，尝试降级到旧快照 template=${templateId}:`,
                 error,
             )
             if (cached) return forClient(cached, 'STALE-DB-ERROR')
@@ -148,18 +171,17 @@ function buildResponse(data: unknown, source: string): Response {
 /**
  * 取统计数据：优先用快照表，没有/过期才按需重算。
  *
- * @returns data 为给前端的结构；source 标记来源（ROW=快照表，COMPUTED=本次重算）
+ * @returns data 为给前端的结构；source 标记来源（ROW=快照表，COMPUTED=本次重算，EMPTY=模板不存在）
  */
 async function getStats(
     env: Env,
     templateId: string,
-    period: string,
-): Promise<{ data: unknown; source: 'ROW' | 'COMPUTED' }> {
+): Promise<{ data: unknown; source: 'ROW' | 'COMPUTED' | 'EMPTY' }> {
     // 1) 读快照表。(template_id, period) 是主键，命中只读 1 行。
     const row = await env.DB.prepare(
         'SELECT data, updated_at FROM statistics_cache WHERE template_id = ? AND period = ?',
     )
-        .bind(templateId, period)
+        .bind(templateId, STATS_PERIOD)
         .first<{ data: string; updated_at: number }>()
 
     if (row && typeof row.data === 'string') {
@@ -170,15 +192,45 @@ async function getStats(
             } catch (error) {
                 // 快照内容坏了：不要返回坏数据，改为重算
                 console.error(
-                    `[Stats] 快照 JSON 解析失败 template=${templateId} period=${period}，改为重算:`,
+                    `[Stats] 快照 JSON 解析失败 template=${templateId}，改为重算:`,
                     error,
                 )
             }
         }
     }
 
-    // 2) 没有 / 已过期 / 解析失败 → 重算（updateStats 内部会写回快照表）
-    return { data: await updateStats(env, templateId, period), source: 'COMPUTED' }
+    // 2) 没有 / 已过期 / 解析失败 → 先确认模板真实存在，再重算并写回快照表。
+    //    不存在的 id（随便编的）只返回空统计，不跑聚合也不产生 D1 写入。
+    if (!(await templateExists(env, templateId))) {
+        return { data: {}, source: 'EMPTY' }
+    }
+
+    // 3) 重算（updateStats 内部会写回快照表）
+    return { data: await updateStats(env, templateId), source: 'COMPUTED' }
+}
+
+/**
+ * 模板是否存在。
+ *
+ * 内置模板的清单只存在于前端代码里，服务端查不到，所以这里用保守判据：
+ * 自定义模板表里有这一行，**或**已经有针对该 template_id 的存档。
+ * 两条查询都走主键/索引（idx_saves_template），读取量是常数级。
+ *
+ * 为什么必须做这个检查：statistics_cache 的主键是 (template_id, period)，
+ * 攻击者循环请求 /api/stats/<随机 id> 就能为每个随机 id 写入一行快照、
+ * 顺便把边缘缓存撑大。存在性检查把这类请求挡在重算与写入之前。
+ */
+async function templateExists(env: Env, templateId: string): Promise<boolean> {
+    const row = await env.DB.prepare(
+        `SELECT 1 AS found FROM custom_templates WHERE id = ?
+         UNION ALL
+         SELECT 1 AS found FROM saves WHERE template_id = ?
+         LIMIT 1`,
+    )
+        .bind(templateId, templateId)
+        .first()
+
+    return row !== null && row !== undefined
 }
 
 interface StatsRow {
@@ -200,7 +252,7 @@ interface StatsCandidate {
 type StatsBySlot = Record<string, StatsCandidate[]>
 
 // The Heavy Lifter
-async function updateStats(env: Env, templateId: string, period: string): Promise<StatsBySlot> {
+async function updateStats(env: Env, templateId: string): Promise<StatsBySlot> {
     // Only 'total' (all) is supported now per user request
     // No time filter needed for 'all'
 
@@ -244,7 +296,7 @@ async function updateStats(env: Env, templateId: string, period: string): Promis
     // Write back to cache
     await env.DB.prepare(
         `INSERT OR REPLACE INTO statistics_cache (template_id, period, data, updated_at) VALUES (?, ?, ?, ?)`
-    ).bind(templateId, period, jsonString, Math.floor(Date.now() / 1000)).run()
+    ).bind(templateId, STATS_PERIOD, jsonString, Math.floor(Date.now() / 1000)).run()
 
     return statsBySlot
 }
