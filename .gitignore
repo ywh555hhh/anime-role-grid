@@ -35,3 +35,6 @@ workers/**/.dev.vars
 .env
 .dev.vars
 .wrangler/
+
+# 审计队列的串行锁（运行期文件，不该进仓库）
+.audit.lock
