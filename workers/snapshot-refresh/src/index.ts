@@ -37,6 +37,7 @@
 
 import {
     STATS_CONTRIBUTOR_PREDICATE,
+    STATS_HASH_VERSION_PREDICATE,
     encodeStatsSnapshot,
     shouldSuppressStats,
     suppressedStats,
@@ -234,6 +235,8 @@ WITH agg AS (
     FROM saves s
     JOIN save_items i ON i.save_id = s.id
     WHERE s.template_id = ?
+      -- 只算当前哈希版本：换过摘要前缀后，同一 IP 在旧/新版本是两个 user_hash。
+      AND ${STATS_HASH_VERSION_PREDICATE}
       -- 与 functions/api/stats 保持同一条发布规则：
       -- 没有 Bangumi id 的客户端纯文本条目不上榜（否则可凭空造候选刷榜）。
       AND i.bangumi_id IS NOT NULL AND i.bangumi_id > 0
@@ -287,12 +290,13 @@ async function refreshStats(
 ): Promise<{ templates: number }> {
     const { results: templates } = await db
         .prepare(
-            // 贡献者只算「至少有一条 bangumi_id > 0 条目」的存档：
-            // 空存档（/api/save 接受 items: []）不能把抑制门槛凑满。
+            // 贡献者只算「至少有一条 bangumi_id > 0 条目」且哈希版本为当前的存档：
+            // 空存档（/api/save 接受 items: []）不能把抑制门槛凑满；旧哈希版本
+            // 可能与新版本指向同一个人，混算会凭空多出一个贡献者。
             // 谓词与 functions/api/stats 共用 shared/stats-publish.ts 的同一条。
             `SELECT s.template_id,
                     COUNT(*) AS saves,
-                    COUNT(DISTINCT CASE WHEN ${STATS_CONTRIBUTOR_PREDICATE} THEN s.user_hash END) AS contributors
+                    COUNT(DISTINCT CASE WHEN ${STATS_HASH_VERSION_PREDICATE} AND ${STATS_CONTRIBUTOR_PREDICATE} THEN s.user_hash END) AS contributors
              FROM saves s
              GROUP BY s.template_id
              ORDER BY saves DESC

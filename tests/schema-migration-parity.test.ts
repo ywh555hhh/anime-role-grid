@@ -148,6 +148,8 @@ describe('schema.sql 与 migrations 一致', () => {
             referer: 'tieba.baidu.com',
             idempotency_key: 'idem-schema-parity',
             content_hash: 'sha256-schema-parity',
+            // 0008 的列带 NOT NULL DEFAULT 1：不登记就会以 NULL 绑定失败
+            hash_version: 2,
         }
         // 未登记的列给 NULL：真加了 NOT NULL 的新列时这里会失败，提醒同步测试
         const bound = columns.map((column) => (column in values ? values[column] : null))

@@ -20,6 +20,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { onRequestGet as statsHandler } from '../functions/api/stats/[templateId]'
 import {
+    SAVE_HASH_VERSION,
     STATS_MIN_CONTRIBUTORS,
     decodeStatsSnapshot,
     type StatsPublication,
@@ -66,6 +67,7 @@ CREATE TABLE saves (
     device_type TEXT,
     referer TEXT,
     idempotency_key TEXT,
+    hash_version INTEGER NOT NULL DEFAULT 1,
     created_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE save_items (
@@ -126,6 +128,8 @@ function makeD1() {
 interface SeedSave {
     user: string
     items: Array<{ bangumiId: number | null; name?: string; slot?: string }>
+    /** 哈希版本；默认当前版本（2），传 1 模拟 0008 之前的历史行 */
+    hashVersion?: number
 }
 
 /** 一个 user 一行 saves；items 为空数组 = 空存档 */
@@ -134,8 +138,10 @@ function seed(sqlite: DatabaseSync, saves: SeedSave[]): void {
     for (const save of saves) {
         const saveId = crypto.randomUUID()
         sqlite
-            .prepare('INSERT INTO saves (id, template_id, user_hash, created_at) VALUES (?, ?, ?, ?)')
-            .run(saveId, TEMPLATE, save.user, now)
+            .prepare(
+                'INSERT INTO saves (id, template_id, user_hash, hash_version, created_at) VALUES (?, ?, ?, ?, ?)',
+            )
+            .run(saveId, TEMPLATE, save.user, save.hashVersion ?? SAVE_HASH_VERSION, now)
         save.items.forEach((item, index) => {
             sqlite
                 .prepare(
@@ -159,6 +165,22 @@ const THREE_REAL: SeedSave[] = [
     { user: 'voter-1', items: [{ bangumiId: 42, name: '角色 A' }] },
     { user: 'voter-2', items: [{ bangumiId: 42, name: '角色 A' }] },
     { user: 'voter-3', items: [{ bangumiId: 42, name: '角色 A' }] },
+]
+
+/**
+ * 同一个人升级前（旧哈希）与升级后（新哈希）各一行 + 另一个新哈希用户。
+ * 混算 = 3 个 user_hash（凑满 k=3），真实只有 2 个人 → 必须 suppressed。
+ */
+const TWO_PEOPLE_THREE_HASHES: SeedSave[] = [
+    { user: 'same-person-old', hashVersion: 1, items: [{ bangumiId: 42, name: '角色 A' }] },
+    { user: 'same-person-new', hashVersion: 2, items: [{ bangumiId: 42, name: '角色 A' }] },
+    { user: 'other-person-new', hashVersion: 2, items: [{ bangumiId: 42, name: '角色 A' }] },
+]
+
+/** 第三个独立的当前版本哈希 → 真实达到 k=3 */
+const THREE_CURRENT_PLUS_OLD: SeedSave[] = [
+    ...TWO_PEOPLE_THREE_HASHES,
+    { user: 'third-person-new', hashVersion: 2, items: [{ bangumiId: 42, name: '角色 A' }] },
 ]
 
 const suppressedBody = { suppressed: true, minContributors: STATS_MIN_CONTRIBUTORS }
@@ -243,6 +265,51 @@ describe('贡献者门槛：空存档不能凑数', () => {
 
         expect(published).toEqual({
             本命: [{ name: '角色 A', id: 42, image: null, count: STATS_MIN_CONTRIBUTORS }],
+        })
+    })
+})
+
+describe('跨哈希版本：同一个人不能算成两个贡献者', () => {
+    it('读取端：旧哈希 + 新哈希 + 另一个新哈希 → suppressed（真实 2 人）', async () => {
+        const { sqlite, db } = makeD1()
+        seed(sqlite, TWO_PEOPLE_THREE_HASHES)
+
+        const { status, json } = await callStatsApi(db)
+
+        expect(status).toBe(200)
+        expect(json).toEqual(suppressedBody)
+    })
+
+    it('写入端：同一份数据 → 快照里同样只有抑制标记', async () => {
+        const { sqlite, db } = makeD1()
+        seed(sqlite, TWO_PEOPLE_THREE_HASHES)
+
+        const published = await runSnapshotWorker(sqlite, db)
+
+        expect(published).toEqual(suppressedBody)
+    })
+
+    it('读取端：再补第三个当前版本哈希 → count=3，旧版本行不计入票数', async () => {
+        const { sqlite, db } = makeD1()
+        seed(sqlite, THREE_CURRENT_PLUS_OLD)
+
+        const { status, json } = await callStatsApi(db)
+
+        // 4 行 saves 里只有 3 行是当前版本：票数必须是 3 而不是 4
+        expect(status).toBe(200)
+        expect(json).toEqual({
+            本命: [{ name: '角色 A', id: 42, image: null, count: 3 }],
+        })
+    })
+
+    it('写入端：同一份数据 → 快照 count=3', async () => {
+        const { sqlite, db } = makeD1()
+        seed(sqlite, THREE_CURRENT_PLUS_OLD)
+
+        const published = await runSnapshotWorker(sqlite, db)
+
+        expect(published).toEqual({
+            本命: [{ name: '角色 A', id: 42, image: null, count: 3 }],
         })
     })
 })

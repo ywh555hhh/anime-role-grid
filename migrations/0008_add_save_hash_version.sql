@@ -1,0 +1,20 @@
+-- Migration number: 0008 	 2026-12-04T00:00:00.000Z
+--
+-- 目的：新旧两套 IP 哈希不能混在同一个 COUNT(DISTINCT user_hash) 里。
+--       8389b8b 把摘要输入从 `ip + salt` 改成 `oshigrid:ip:save\0ip\0salt`，
+--       同一个 IP 在升级前后落库的是两个不同的值；统计门槛仍按 user_hash 去重时，
+--       「升级前投过一次、升级后又投一次」的老用户会被算成 2 个贡献者，
+--       真实只有 2 个人的模板凑满 k=3 被发布，候选票数也被多算。
+--
+-- 设计
+--   * 加一列 hash_version：新写入固定为 2（见 shared/stats-publish.ts 的
+--     SAVE_HASH_VERSION），历史行默认 1。
+--   * 历史行在 0008 之前就已落库，值与新哈希都是 64 位十六进制、无法区分，
+--     因此不能静默重算/合并 —— 统一标为 1，并在统计门槛与聚合里显式排除。
+--     代价是老模板要等 3 个**新版本**贡献者才会恢复发布；这是安全的一侧。
+--   * NOT NULL DEFAULT 1：ALTER TABLE ADD COLUMN 必须有默认值；新库由 schema.sql
+--     建表时同名列同样带默认值，tests/schema-migration-parity 守着两者一致。
+--
+-- 注意：ALTER TABLE ADD COLUMN 在 SQLite 没有 IF NOT EXISTS，本迁移只能应用一次；
+--       wrangler 按文件名记账，正好只会执行一次（与 0006/0007 同样的做法）。
+ALTER TABLE saves ADD COLUMN hash_version INTEGER NOT NULL DEFAULT 1;

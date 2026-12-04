@@ -6,7 +6,7 @@
 --
 -- Combined from base + 0001_add_analytics_columns + 0002_add_custom_templates
 -- + 0003_add_statistics_cache + 0004_add_snapshot_cache + 0005_guard_custom_templates
--- + 0006_add_save_idempotency + 0007_add_save_content_hash
+-- + 0006_add_save_idempotency + 0007_add_save_content_hash + 0008_add_save_hash_version
 --
 -- 注意：本文件开头会 DROP 全部表，只适合建新库；已有数据的库请用 migrations 增量迁移。
 
@@ -26,6 +26,7 @@ CREATE TABLE saves (
     referer TEXT,                 -- NEW: Traffic Source
     idempotency_key TEXT,         -- NEW: 客户端幂等键，重试不双写（from 0006）
     content_hash TEXT,            -- NEW: 内容指纹，同 key 改了内容就 409（from 0007）
+    hash_version INTEGER NOT NULL DEFAULT 1, -- NEW: IP 哈希版本，旧行=1，新写入=2（from 0008）
     created_at INTEGER DEFAULT (strftime('%s', 'now'))
 );
 

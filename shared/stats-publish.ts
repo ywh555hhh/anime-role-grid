@@ -42,8 +42,30 @@ export const STATS_CONTRIBUTOR_PREDICATE = `EXISTS (
 /** 发布门槛：独立贡献者少于这个数就抑制整个模板的统计（k-匿名，k=3） */
 export const STATS_MIN_CONTRIBUTORS = 3;
 
-/** 快照 payload 版本；读端只认这个值，旧格式触发重算 */
-export const STATS_SNAPSHOT_VERSION = 2;
+/**
+ * IP 哈希的版本号，落库到 `saves.hash_version`。
+ *
+ * 为什么需要版本：8389b8b 把摘要输入从 `ip + salt` 改成
+ * `oshigrid:ip:save\0ip\0salt`，同一个 IP 在升级前后落库的是两个不同的值。
+ * 如果两种哈希进同一个 `COUNT(DISTINCT user_hash)`，同一个人会被算成两个
+ * 贡献者 —— 「升级前投过、升级后又投」的老用户把 2 人模板凑满 k=3。
+ *
+ * 写入端（/api/save）只写这个版本；读取端与快照 Worker 只聚合这个版本。
+ * 历史行无法判定用的是哪种摘要（都是 64 位十六进制），统一记为 1 并被显式
+ * 排除（见 migrations/0008 与 README「隐私保护」）。将来换盐 / 换算法时 +1。
+ */
+export const SAVE_HASH_VERSION = 2;
+
+/** 只取当前哈希版本的 SQL 谓词（表别名固定为 `s` = saves） */
+export const STATS_HASH_VERSION_PREDICATE = `s.hash_version = ${SAVE_HASH_VERSION}`;
+
+/**
+ * 快照 payload 版本；读端只认这个值，旧格式触发重算。
+ *
+ * 3：贡献者/票数只算 `hash_version = SAVE_HASH_VERSION`。旧快照可能把跨版本的
+ * 同一人算了两次，必须让它们全部失效重算，而不是按 26 小时 TTL 继续服务。
+ */
+export const STATS_SNAPSHOT_VERSION = 3;
 
 /** 单个候选的公开字段（与前端 StatsCandidate 对齐，但服务端不依赖前端类型） */
 export interface PublishedCandidate {
@@ -89,16 +111,16 @@ export function isSuppressedStats(value: unknown): value is SuppressedStats {
     );
 }
 
-/** v2 快照：`{v:2, slots}` 或 `{v:2, suppressed:true}` */
-export interface StatsSnapshotV2 {
+/** 带版本号的快照：`{v, slots}` 或 `{v, suppressed:true}` */
+export interface StatsSnapshot {
     v: typeof STATS_SNAPSHOT_VERSION;
     slots?: StatsSlots;
     suppressed?: true;
     minContributors?: number;
 }
 
-/** 把发布结果编码成可落库的 v2 快照 */
-export function encodeStatsSnapshot(payload: StatsPublication): StatsSnapshotV2 {
+/** 把发布结果编码成可落库的快照 */
+export function encodeStatsSnapshot(payload: StatsPublication): StatsSnapshot {
     if (isSuppressedStats(payload)) {
         return {
             v: STATS_SNAPSHOT_VERSION,
@@ -112,13 +134,13 @@ export function encodeStatsSnapshot(payload: StatsPublication): StatsSnapshotV2 
 /**
  * 解析落库的快照。
  *
- * 返回 null 表示「不是 v2 快照」（升级前的裸对象、JSON 损坏、结构不对），
+ * 返回 null 表示「不是当前版本的快照」（升级前的裸对象、JSON 损坏、结构不对），
  * 调用方必须当作 miss 重算，绝不能把旧内容当发布结果端出去。
  */
 export function decodeStatsSnapshot(raw: unknown): StatsPublication | null {
     if (typeof raw !== 'object' || raw === null) return null;
 
-    const snapshot = raw as Partial<StatsSnapshotV2>;
+    const snapshot = raw as Partial<StatsSnapshot>;
     if (snapshot.v !== STATS_SNAPSHOT_VERSION) return null;
 
     if (snapshot.suppressed === true) return suppressedStats();

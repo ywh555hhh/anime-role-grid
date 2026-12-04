@@ -1,5 +1,6 @@
 import {
     STATS_CONTRIBUTOR_PREDICATE,
+    STATS_HASH_VERSION_PREDICATE,
     STATS_SNAPSHOT_VERSION,
     decodeStatsSnapshot,
     encodeStatsSnapshot,
@@ -276,6 +277,12 @@ type StatsBySlot = Record<string, StatsCandidate[]>
  * 1 个真实投票 + 2 个空存档凭空凑满（谓词见 shared/stats-publish.ts）。
  * 与快照 Worker 用同一条谓词，两条路径的发布口径一致。
  *
+ * 只统计当前哈希版本（`hash_version = SAVE_HASH_VERSION`）：8389b8b 换过
+ * 摘要前缀，同一 IP 升级前/后是两个不同的 user_hash；混在一起数会把一个人
+ * 算成两个贡献者，把只有 2 个真实参与者的模板凑到 k=3 发布。
+ * 无法重算的历史行（hash_version = 1）显式排除，代价是老模板要等新版本
+ * 贡献者攒够门槛，见 README「隐私保护」。
+ *
  * 走 idx_saves_template，读取量只与该模板的 saves 数有关。
  * 读快照的请求不会走到这里：只有 ROW miss / 旧格式 / 重算时才查。
  */
@@ -284,6 +291,7 @@ async function countContributors(env: Env, templateId: string): Promise<number> 
         `SELECT COUNT(DISTINCT s.user_hash) AS contributors
          FROM saves s
          WHERE s.template_id = ?
+           AND ${STATS_HASH_VERSION_PREDICATE}
            AND ${STATS_CONTRIBUTOR_PREDICATE}`,
     )
         .bind(templateId)
@@ -334,6 +342,8 @@ async function updateStats(env: Env, templateId: string): Promise<StatsPublicati
     FROM save_items i
     JOIN saves s ON i.save_id = s.id
     WHERE s.template_id = ?
+      -- 只算当前哈希版本：旧版本行可能是同一个人（见 countContributors）。
+      AND ${STATS_HASH_VERSION_PREDICATE}
       -- 只有能对应到 Bangumi 实体的条目才进公开榜单：
       -- 匿名写入时 character_name 来自客户端，没有 id 的纯文本条目
       -- 在旧逻辑里会直接成为一个候选，可以凭空刷榜。

@@ -3,6 +3,7 @@ import { TEMPLATES } from '../../src/logic/templates';
 import { readBodyWithLimit } from '../_lib/request-body';
 import { serverError } from '../_lib/api-error';
 import { extractRefererHost, hashIpForPurpose } from '../_lib/privacy';
+import { SAVE_HASH_VERSION } from '../../shared/stats-publish';
 
 interface Env {
     DB: D1Database;
@@ -398,7 +399,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         // Insert Main Record with Analytics Data
         statements.push(
             env.DB.prepare(
-                'INSERT INTO saves (id, template_id, custom_title, user_hash, device_type, referer, idempotency_key, content_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+                'INSERT INTO saves (id, template_id, custom_title, user_hash, device_type, referer, idempotency_key, content_hash, hash_version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
             ).bind(
                 saveId,
                 templateId,
@@ -407,7 +408,8 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
                 deviceType,
                 refererHost,
                 idempotencyKey,
-                contentHash
+                contentHash,
+                SAVE_HASH_VERSION
             )
         );
 

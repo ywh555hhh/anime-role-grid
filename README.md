@@ -86,6 +86,7 @@ cp .env.example .env
 | `.env` | 只有 `scripts/probe-search.ts`（`import 'dotenv/config'`） | `VITE_BANGUMI_ACCESS_TOKEN`、`VITE_BANGUMI_USER_AGENT` |
 
 - **`PRIVACY_SALT` 必填**：`/api/save` 与 `/api/template/create` 用它加盐哈希 IP，用作匿名统计的去重键。缺失时这两条写入直接 `500` 拒绝（不提供硬编码兜底盐——固定盐等于把 IPv4 哈希变成可穷举）。换盐等于换一套哈希，历史行无法再与新行关联。
+- **哈希版本（`saves.hash_version`）**：统计的贡献者门槛只聚合 `hash_version = 2` 的存档。2026-12 之前写入的行沿用旧摘要（`ip + salt`，随后改为带用途前缀 `oshigrid:ip:save`），同一个 IP 升级前后是两个不同的 `user_hash`；把两套混进 `COUNT(DISTINCT …)` 会把一个人算成两个贡献者，让真实只有 2 人的模板凑满 k=3 被发布。历史行与新哈希无法区分（都是 64 位十六进制），因此统一记为版本 1 并**显式排除**，不重算、不合并：老模板要等 3 个新版本贡献者才恢复发布，这是安全的一侧。换盐/换摘要算法时把 `shared/stats-publish.ts` 的 `SAVE_HASH_VERSION` +1，旧快照会因版本号不匹配自动重算。
 - **`BANGUMI_TOKEN` 可选**：`/api/search` 转发到 Bangumi 时带上的令牌；留空则走匿名额度，更容易被限流（429）。申请入口：bangumi.tv → 设置 → 个人令牌。
 - **`.env` 里的 `VITE_*` 是旧命名的遗留**：前端只调 `/api/search`，bundle 已不再读 `import.meta.env`，所以不建 `.env` 也能正常 `npm run dev` / `npm run build`；只有跑 `npx tsx scripts/probe-search.ts` 时才用得上（脚本按 `BANGUMI_TOKEN` → `VITE_BANGUMI_ACCESS_TOKEN` 取 token，两个文件都可以用 `export` 方式喂给它）。
 - 只跑 `npm run dev`（纯 vite）时 `/api/*` 由 `vite.config.ts` 代理到线上 `https://oshigrid.me`，本地 Functions 与 `.dev.vars` 都不参与；要改后端请用 `npm run dev:full`。
