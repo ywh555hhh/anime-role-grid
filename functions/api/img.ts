@@ -17,6 +17,7 @@
  * - **强制 https**：避免上游返回 http 造成混合内容
  * - **不返回 CORS 头**：本接口只服务同源页面，同源请求不需要也不应该开放跨域读取
  */
+import { apiError, serverError } from '../_lib/api-error';
 
 /**
  * 允许回源的**图片主机**（精确匹配）。
@@ -141,7 +142,7 @@ type UpstreamOutcome =
     | { kind: 'redirect-blocked' }
     | { kind: 'too-many-redirects' }
     | { kind: 'timeout' }
-    | { kind: 'network-error'; detail: string }
+    | { kind: 'network-error'; error: unknown }
 
 /** 回源：手动处理重定向，每一跳都必须在白名单内 */
 async function fetchUpstream(
@@ -162,7 +163,7 @@ async function fetchUpstream(
             const timedOut = error instanceof Error && error.name === 'TimeoutError'
             return timedOut
                 ? { kind: 'timeout' }
-                : { kind: 'network-error', detail: String(error) }
+                : { kind: 'network-error', error }
         }
 
         if (!REDIRECT_STATUSES.has(upstream.status)) {
@@ -244,38 +245,26 @@ function capBody(
     )
 }
 
-function jsonError(
-    status: number,
-    error: string,
-    extra?: Record<string, unknown>,
-): Response {
-    return new Response(JSON.stringify({ error, ...extra }), {
-        status,
-        headers: {
-            'Content-Type': 'application/json; charset=utf-8',
-            'Cache-Control': 'no-store',
-        },
-    })
-}
+
 
 export const onRequestGet: PagesFunction = async (context) => {
     let requestUrl: URL
     try {
         requestUrl = new URL(context.request.url)
     } catch {
-        return jsonError(400, 'Malformed request URL')
+        return apiError(400, 'bad_request_url')
     }
 
     const target = parseTarget(requestUrl.searchParams.get('url'))
     if (!target) {
-        return jsonError(400, 'Invalid or disallowed "url" parameter')
+        return apiError(400, 'invalid_url')
     }
 
     // SSRF 防护：目标地址只能来自上面的白名单校验结果。
     // 协议已被强制为 https，主机名必须精确命中 ALLOWED_HOSTS。
     // 这里在发起请求前再确认一次，保证 fetch 的目标永远是已校验的值。
     if (target.protocol !== 'https:' || !isAllowedHost(target.hostname)) {
-        return jsonError(400, 'Disallowed upstream target')
+        return apiError(400, 'disallowed_target')
     }
     const upstreamUrl = target.toString()
 
@@ -293,21 +282,19 @@ export const onRequestGet: PagesFunction = async (context) => {
     const outcome = await fetchUpstream(target, AbortSignal.timeout(UPSTREAM_TIMEOUT_MS))
     switch (outcome.kind) {
         case 'timeout':
-            return jsonError(504, 'Upstream timed out')
+            return apiError(504, 'upstream_timeout')
         case 'network-error':
-            return jsonError(502, 'Upstream fetch failed', { detail: outcome.detail })
+            return serverError('api/img', outcome.error, 502, 'upstream_fetch_failed')
         case 'redirect-blocked':
             // 不回显被拒的目标地址：它是请求方自己给的，回显只会让错误响应变成探测工具
-            return jsonError(502, 'Upstream redirect target is not allowed')
+            return apiError(502, 'upstream_redirect_blocked')
         case 'too-many-redirects':
-            return jsonError(502, 'Too many upstream redirects')
+            return apiError(502, 'too_many_redirects')
     }
 
     const upstream = outcome.response
     if (!upstream.ok) {
-        return jsonError(502, 'Upstream returned an error', {
-            upstreamStatus: upstream.status,
-        })
+        return apiError(502, 'upstream_error')
     }
 
     // 只放行真正的图片：同源代理不能把上游 HTML/SVG 变成「本站文档」。
@@ -315,18 +302,18 @@ export const onRequestGet: PagesFunction = async (context) => {
     if (!contentType) {
         // 丢掉响应体，别把文档留在连接里
         await upstream.body?.cancel().catch(() => undefined)
-        return jsonError(415, 'Upstream is not a supported image type')
+        return apiError(415, 'unsupported_content_type')
     }
 
     // 体积预检：声明就超限的直接拒，连读都不读
     const declaredLength = parseContentLength(upstream.headers.get('Content-Length'))
     if (declaredLength !== null && declaredLength > MAX_IMAGE_BYTES) {
         await upstream.body?.cancel().catch(() => undefined)
-        return jsonError(413, 'Upstream image is too large')
+        return apiError(413, 'upstream_too_large')
     }
 
     if (!upstream.body) {
-        return jsonError(502, 'Upstream returned no body')
+        return apiError(502, 'upstream_empty_body')
     }
 
     const headers = new Headers()

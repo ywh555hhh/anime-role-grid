@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { readBodyWithLimit } from '../../_lib/request-body';
+import { serverError } from '../../_lib/api-error';
 
 interface Env {
     DB: D1Database;
@@ -239,7 +240,6 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
 
     } catch (e: any) {
         // 不把内部错误原文回给客户端（会泄露表名/SQL/依赖版本）
-        console.error('[api/template/create]', e);
-        return jsonResponse(500, { error: 'Internal error' });
+        return serverError('api/template/create', e);
     }
 }

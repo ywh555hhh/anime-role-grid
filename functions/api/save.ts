@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { TEMPLATES } from '../../src/logic/templates';
 import { readBodyWithLimit } from '../_lib/request-body';
+import { serverError } from '../_lib/api-error';
 
 interface Env {
     DB: D1Database;
@@ -395,6 +396,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         return jsonResponse(200, { success: true, id: saveId });
 
     } catch (e: any) {
-        return jsonResponse(500, { error: e.message });
+        // 不回显异常原文：D1 的 message 里带表名与 SQL 片段
+        return serverError('api/save', e);
     }
 }

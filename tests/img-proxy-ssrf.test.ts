@@ -313,7 +313,8 @@ describe('/api/img 白名单内跳转', () => {
         const res = await proxy('https://lain.bgm.tv/pic/crt/l/loop.jpg')
 
         expect(res.status).toBe(502)
-        expect(await res.text()).toContain('Too many upstream redirects')
+        // 错误响应只给机器码，不回显任何内部细节
+        expect(await res.text()).toContain('too_many_redirects')
         // MAX_REDIRECTS = 3 → 首跳 + 3 次跟随 = 4 次回源，绝不打满 10 次
         expect(calls).toHaveLength(4)
     })

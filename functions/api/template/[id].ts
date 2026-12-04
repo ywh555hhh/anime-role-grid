@@ -1,3 +1,5 @@
+import { serverError } from '../../_lib/api-error';
+
 interface Env {
     DB: D1Database;
 }
@@ -35,6 +37,7 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
         });
 
     } catch (e: any) {
-        return new Response(JSON.stringify({ error: e.message }), { status: 500 });
+        // 不回显异常原文：D1 的 message 里带表名与 SQL 片段
+        return serverError('api/template/[id]', e);
     }
 }
