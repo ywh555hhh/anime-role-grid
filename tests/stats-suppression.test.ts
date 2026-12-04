@@ -11,9 +11,10 @@
  *   1. 单参与者模板 → `{suppressed: true, minContributors: 3}`，不跑聚合、
  *      快照里也只有抑制标记（验收项）
  *   2. 贡献者达到阈值 → 正常返回候选与票数（抑制不是「一律隐藏」）
- *   3. 已经是抑制快照的模板：ROW 直接返回，不再查贡献者、不写库
+ *   3. 抑制快照不再可信：即使 statistics_cache 里躺着一条新鲜的抑制快照，
+ *      也要重新数贡献者（凑够 3 人立刻发布，不再按 26 小时 TTL 压制）
  *   4. 升级前写下的裸对象快照（可能含精确票数）不再被端出去，改为重算并抑制
- *   5. 边缘缓存键带快照版本：旧缓存条目不会被当成本次响应
+ *   5. 边缘缓存键带快照版本；抑制响应不写边缘缓存，旧条目里的抑制内容也不返回
  *   6. 读取端与快照 Worker 共用 shared/stats-publish 的阈值与编解码
  */
 import { beforeEach, describe, expect, it } from 'vitest'
@@ -165,13 +166,14 @@ beforeEach(async () => {
 // ---------------------------------------------------------------- 用例
 
 describe('/api/stats 低票数抑制', () => {
-    it('单参与者模板 → suppressed: true，且不跑聚合、快照里只有抑制标记', async () => {
+    it('单参与者模板 → suppressed: true，不跑聚合、不落快照、不进边缘缓存', async () => {
         const { env, calls } = makeEnv({ exists: true, contributors: 1 })
 
         const res = await request(env)
 
         expect(res.status).toBe(200)
         expect(res.headers.get('X-Stats-Source')).toBe('COMPUTED')
+        expect(res.headers.get('Cache-Control')).toBe('no-store')
         expect(await res.json()).toEqual({
             suppressed: true,
             minContributors: STATS_MIN_CONTRIBUTORS,
@@ -181,17 +183,10 @@ describe('/api/stats 低票数抑制', () => {
         expect(calls.some((c) => /GROUP BY/i.test(c.sql))).toBe(false)
         expect(calls.some((c) => c.sql.includes('character_name'))).toBe(false)
 
-        // 快照里也不能留下精确票数
-        const insert = writes(calls)[0]
-        expect(insert).toBeDefined()
-        const stored = JSON.parse(String(insert.binds[2])) as Record<string, unknown>
-        expect(stored).toEqual({
-            v: STATS_SNAPSHOT_VERSION,
-            suppressed: true,
-            minContributors: STATS_MIN_CONTRIBUTORS,
-        })
-        expect(insert.binds[2]).not.toContain('角色')
-        expect(insert.binds[2]).not.toContain('"count"')
+        // 抑制结果不落库：写进去就会被下一次请求读到，又得等 TTL 才能解除压制
+        expect(writes(calls)).toHaveLength(0)
+        // 也不写边缘缓存：贡献者再涨一人应立即发布
+        expect(cache.store.size).toBe(0)
     })
 
     it('贡献者恰好达到阈值 → 正常发布候选与票数（不是一律隐藏）', async () => {
@@ -225,26 +220,83 @@ describe('/api/stats 低票数抑制', () => {
         })
     })
 
-    it('已经是抑制快照 → ROW 直接返回，不查贡献者、不写库', async () => {
+    it('新鲜的抑制快照不再按 TTL 信任：贡献者凑够后立刻发布正常统计', async () => {
+        // 验收：写一条 suppressed 快照 → 再补两个真实贡献者（contributors = 3）
+        // → 立刻请求得到正常统计，而不是被压制到 26 小时后。
         const { env, calls } = makeEnv({
             snapshot: snapshotOf(encodeStatsSnapshot(suppressedStats())),
             exists: true,
-            contributors: 99,
+            contributors: STATS_MIN_CONTRIBUTORS,
+            rows: [
+                {
+                    slot_label: '本命',
+                    character_name: '角色 A',
+                    bangumi_id: 42,
+                    img_url: null,
+                    vote_count: STATS_MIN_CONTRIBUTORS,
+                },
+            ],
         })
 
         const res = await request(env)
 
         expect(res.status).toBe(200)
-        expect(res.headers.get('X-Stats-Source')).toBe('ROW')
+        expect(res.headers.get('X-Stats-Source')).toBe('COMPUTED')
         expect(await res.json()).toEqual({
-            suppressed: true,
-            minContributors: STATS_MIN_CONTRIBUTORS,
+            本命: [
+                {
+                    name: '角色 A',
+                    id: 42,
+                    image: null,
+                    count: STATS_MIN_CONTRIBUTORS,
+                },
+            ],
         })
 
-        // 只读了一行快照：没有贡献者查询、没有聚合、没有写入
-        expect(calls).toHaveLength(1)
-        expect(calls[0].sql).toContain('statistics_cache')
-        expect(writes(calls)).toHaveLength(0)
+        // 正常结果覆盖抑制快照，后续请求可以走 ROW
+        const insert = writes(calls)[0]
+        expect(insert).toBeDefined()
+        const stored = JSON.parse(String(insert.binds[2])) as Record<string, unknown>
+        expect(stored.suppressed).toBeUndefined()
+        expect(stored.slots).toBeDefined()
+    })
+
+    it('旧的抑制边缘缓存条目（无标记）不被返回，重算后正常发布', async () => {
+        // 升级前的代码会把抑制响应写进同一个 v3 缓存键，且条目不带标记。
+        cache.store.set(
+            `https://stats-cache.internal/classic/all/v${STATS_SNAPSHOT_VERSION}`,
+            {
+                body: JSON.stringify(suppressedStats()),
+                status: 200,
+                headers: {
+                    'Content-Type': 'application/json',
+                    'x-snapshot-fetched-at': String(Math.floor(Date.now() / 1000)),
+                },
+            },
+        )
+
+        const { env } = makeEnv({
+            exists: true,
+            contributors: STATS_MIN_CONTRIBUTORS,
+            rows: [
+                {
+                    slot_label: '本命',
+                    character_name: '角色 B',
+                    bangumi_id: 7,
+                    img_url: null,
+                    vote_count: STATS_MIN_CONTRIBUTORS,
+                },
+            ],
+        })
+
+        const res = await request(env)
+        const body = (await res.json()) as Record<string, Array<{ name: string }>>
+
+        expect(res.status).toBe(200)
+        // 没有把旧的 suppressed 条目当 HIT 返回
+        expect(res.headers.get('X-Stats-Cache')).toBe('REFRESH')
+        expect(res.headers.get('X-Stats-Source')).toBe('COMPUTED')
+        expect(body['本命'].map((c) => c.name)).toEqual(['角色 B'])
     })
 
     it('升级前的裸对象快照（含精确票数）不再端出去，改为重算并抑制', async () => {
@@ -266,9 +318,9 @@ describe('/api/stats 低票数抑制', () => {
             minContributors: STATS_MIN_CONTRIBUTORS,
         })
 
-        // 旧快照被覆盖成 v2 抑制快照
-        const stored = JSON.parse(String(writes(calls)[0].binds[2])) as Record<string, unknown>
-        expect(stored.suppressed).toBe(true)
+        // 抑制结果不落库：旧快照不会被覆盖成新的抑制快照（也就不会靠 TTL 继续压制）
+        expect(writes(calls)).toHaveLength(0)
+        expect(cache.store.size).toBe(0)
     })
 
     it('边缘缓存键带版本：旧键里的泄露数据不会被当成本次响应', async () => {

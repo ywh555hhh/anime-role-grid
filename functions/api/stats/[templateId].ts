@@ -4,6 +4,7 @@ import {
     STATS_SNAPSHOT_VERSION,
     decodeStatsSnapshot,
     encodeStatsSnapshot,
+    isSuppressedStats,
     shouldSuppressStats,
     suppressedStats,
     type StatsPublication,
@@ -26,6 +27,10 @@ import {
  *   这里会按需重算。这个查询在加上 idx_items_save_id 后已变为
  *   「SEARCH s USING INDEX idx_saves_template」+「SEARCH i USING INDEX idx_items_save_id」，
  *   读取量与该模板的 item 数成正比，不再是全表扫描。
+ *
+ * 抑制结果例外，见 getStats / updateStats：抑制只代表「写入那一刻不足 3 人」，
+ * 之后随时可能凑够，不能按 26 小时 TTL 继续压制。抑制快照不落库、不进边缘缓存，
+ * 每次请求重数一次 COUNT（走索引，代价是一条轻查询）。
  */
 const CACHE_TTL_SECONDS = 93600
 
@@ -66,6 +71,9 @@ const TEMPLATE_ID_PATTERN = /^[A-Za-z0-9_]{1,64}$/
 /** 记录这份数据是什么时候取到的，用于判断缓存条目是否仍新鲜 */
 const HEADER_FETCHED_AT = 'x-snapshot-fetched-at'
 
+/** 标记这份响应是不是抑制结果（`1`）/ 正常结果（`0`），用于缓存与浏览器缓存判定 */
+const HEADER_SUPPRESSED = 'x-stats-suppressed'
+
 /** 观测标记 */
 const HEADER_STATUS = 'X-Stats-Cache'
 const HEADER_SOURCE = 'X-Stats-Source'
@@ -98,8 +106,10 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
         )
         const cached = await cache.match(cacheKey)
 
-        // 1) 边缘缓存仍新鲜 → 直接返回，完全不碰 D1
-        if (cached && isFresh(cached)) {
+        // 1) 边缘缓存仍新鲜 → 直接返回，完全不碰 D1。
+        //    抑制响应不再写缓存；但升级前（同版本键下）可能已经写进去过，
+        //    旧条目没有标记，只能读一次 body 判断，命中也不能当作新鲜数据。
+        if (cached && isFresh(cached) && !(await isSuppressedCached(cached))) {
             return forClient(cached, 'HIT')
         }
 
@@ -109,7 +119,9 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
             const response = buildResponse(data, source)
             // 空结果（模板还不存在）不写边缘缓存：模板第一次收到存档后应尽快显示统计，
             // 而不是被 26 小时的新鲜窗口挡住。
-            if (source !== 'EMPTY') await putCache(cacheKey, response)
+            // 抑制结果同样不写：贡献者再涨一人就应立刻发布，不能被缓存继续压制
+            // （backlog `stats/[templateId].ts:202`）。
+            if (source !== 'EMPTY' && !isSuppressedStats(data)) await putCache(cacheKey, response)
             return forClient(response, cached ? 'REFRESH' : 'MISS')
         } catch (error) {
             // 3) 取数失败 → 降级到旧快照，而不是报 500
@@ -165,8 +177,13 @@ function forClient(response: Response, status: string): Response {
         status: response.status,
         headers: new Headers(response.headers),
     })
-    // 长 TTL 只用于内部缓存条目的存活，不应让浏览器缓存一周
-    out.headers.set('Cache-Control', `public, max-age=${CLIENT_MAX_AGE_SECONDS}`)
+    // 长 TTL 只用于内部缓存条目的存活，不应让浏览器缓存一周。
+    // 抑制结果不缓存：凑够 3 人后应立即看到榜单，而不是等浏览器缓存过期。
+    const suppressed = response.headers.get(HEADER_SUPPRESSED) === '1'
+    out.headers.set(
+        'Cache-Control',
+        suppressed ? 'no-store' : `public, max-age=${CLIENT_MAX_AGE_SECONDS}`,
+    )
     out.headers.set(HEADER_STATUS, status)
     return out
 }
@@ -178,8 +195,27 @@ function buildResponse(data: unknown, source: string): Response {
             'Cache-Control': `public, max-age=${CACHE_ENTRY_TTL_SECONDS}`,
             [HEADER_FETCHED_AT]: String(Math.floor(Date.now() / 1000)),
             [HEADER_SOURCE]: source,
+            [HEADER_SUPPRESSED]: isSuppressedStats(data) ? '1' : '0',
         },
     })
+}
+
+/**
+ * 边缘缓存条目是不是抑制结果。
+ *
+ * 新条目带 `x-stats-suppressed` 标记；升级前写入的旧条目没有标记，
+ * 只能读一次 body 判断（该键最多再活 26 小时，之后自然消失）。
+ */
+async function isSuppressedCached(response: Response): Promise<boolean> {
+    const marker = response.headers.get(HEADER_SUPPRESSED)
+    if (marker === '1') return true
+    if (marker === '0') return false
+
+    try {
+        return isSuppressedStats(JSON.parse(await response.clone().text()))
+    } catch {
+        return false
+    }
 }
 
 /**
@@ -203,10 +239,17 @@ async function getStats(
         if (age >= 0 && age < CACHE_TTL_SECONDS) {
             try {
                 const decoded = decodeStatsSnapshot(JSON.parse(row.data) as unknown)
-                if (decoded) return { data: decoded, source: 'ROW' }
-                // 升级前的裸对象快照（可能含单参与者模板的精确票数）：
-                // 不能只因为「还没过期」就端出去，落到下面的重算。
-                console.warn(`[Stats] 忽略旧格式快照 template=${templateId}，改为重算`)
+                // 抑制快照不能当读取依据：它只代表「写入那一刻不足 3 人」，
+                // 之后随时可能凑够。继续按 26 小时 TTL 服务就会把刚发布的新榜单
+                // 压到当天 cron 之后。这里当作 miss，重新数一次 COUNT。
+                if (decoded && !isSuppressedStats(decoded)) {
+                    return { data: decoded, source: 'ROW' }
+                }
+                if (!decoded) {
+                    // 升级前的裸对象快照（可能含单参与者模板的精确票数）：
+                    // 不能只因为「还没过期」就端出去，落到下面的重算。
+                    console.warn(`[Stats] 忽略旧格式快照 template=${templateId}，改为重算`)
+                }
             } catch (error) {
                 // 快照内容坏了：不要返回坏数据，改为重算
                 console.error(
@@ -324,9 +367,10 @@ async function updateStats(env: Env, templateId: string): Promise<StatsPublicati
     //    放在最前面，既避免从精确票数反推出个人选择，也省掉一次重聚合。
     const contributors = await countContributors(env, templateId)
     if (shouldSuppressStats(contributors)) {
-        const suppressed = suppressedStats()
-        await writeStatsSnapshot(env, templateId, suppressed)
-        return suppressed
+        // 不写抑制快照：写进去就会被下一次请求读到，又得靠 TTL 才能解除压制。
+        // 抑制结果只值一条走索引的 COUNT，直接返回，让凑够 3 人后的下一次请求
+        // 就能发布（backlog `stats/[templateId].ts:202`）。
+        return suppressedStats()
     }
 
     // Only 'total' (all) is supported now per user request
