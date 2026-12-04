@@ -153,6 +153,34 @@ function isSameSaveContent(hit: SaveHit, contentHash: string): boolean {
     return hit.content_hash !== null && hit.content_hash === contentHash;
 }
 
+/**
+ * 同一个 Idempotency-Key 已经落库时怎么回答。
+ *
+ * 两条路径共用：顺序重试的首次查询，与并发竞态下撞唯一索引后的补偿查询。
+ * 旧实现的补偿分支只处理「模板相同」，同 key 不同模板会重新抛出、被外层
+ * catch 变成 500；客户端把 500 当故障重试，就永远落回这条路径。
+ *
+ * 模板不符 / 内容不符都是 409，且响应里不带存档 id。
+ * 返回 null 表示没命中（调用方继续自己的分支）。
+ */
+function resolveIdempotencyHit(
+    existing: SaveHit | null | undefined,
+    templateId: string,
+    contentHash: string,
+): Response | null {
+    if (!existing) return null;
+    if (existing.template_id !== templateId) {
+        // key 被复用到另一份存档：拒绝，避免把 A 的 id 当 B 的结果返回
+        return jsonResponse(409, { error: 'Idempotency-Key reused for a different template' });
+    }
+    if (!isSameSaveContent(existing, contentHash)) {
+        // 内容变了（或旧行没有指纹、无法证明相同）：让客户端显式失败，
+        // 而不是回答 200 让界面以为新内容已经保存。
+        return jsonResponse(409, { error: 'Idempotency-Key reused for different content' });
+    }
+    return jsonResponse(200, { success: true, id: existing.id, duplicate: true });
+}
+
 // ---------------------------------------------------------------- 模板白名单
 
 /**
@@ -363,16 +391,8 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
                 .bind(idempotencyKey)
                 .first<SaveHit>();
             if (existing) {
-                if (existing.template_id !== templateId) {
-                    // key 被复用到另一份存档：拒绝，避免把 A 的 id 当 B 的结果返回
-                    return jsonResponse(409, { error: 'Idempotency-Key reused for a different template' });
-                }
-                if (!isSameSaveContent(existing, contentHash)) {
-                    // 内容变了（或旧行没有指纹、无法证明相同）：让客户端显式失败，
-                    // 而不是回答 200 让界面以为新内容已经保存。
-                    return jsonResponse(409, { error: 'Idempotency-Key reused for different content' });
-                }
-                return jsonResponse(200, { success: true, id: existing.id, duplicate: true });
+                const hit = resolveIdempotencyHit(existing, templateId, contentHash);
+                if (hit) return hit;
             }
         }
 
@@ -472,13 +492,12 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
                 )
                     .bind(idempotencyKey)
                     .first<SaveHit>();
-                if (existing && existing.template_id === templateId) {
-                    if (!isSameSaveContent(existing, contentHash)) {
-                        return jsonResponse(409, { error: 'Idempotency-Key reused for different content' });
-                    }
-                    return jsonResponse(200, { success: true, id: existing.id, duplicate: true });
-                }
-                throw e;
+                if (!existing) throw e;
+                // 与顺序路径同一套判定：模板不符 / 内容不符都回 409，
+                // 绝不把别人的 id 当成本次结果，也不把 409 变成 500。
+                const hit = resolveIdempotencyHit(existing, templateId, contentHash);
+                if (!hit) throw e;
+                return hit;
             }
         }
 

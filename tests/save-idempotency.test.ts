@@ -225,4 +225,19 @@ describe('/api/save 幂等键', () => {
         expect(body.id).toBeUndefined()
         expect(db.saves).toHaveLength(1)
     })
+
+    it('并发竞态 + 换模板 → 409（不是 500），且只保留赢家一行', async () => {
+        // 两个同 key、不同合法模板的请求都在首次查询看到空结果，后到的撞唯一索引。
+        // 旧补偿分支只处理模板相同的情况，这里会 throw 成 500；客户端会把 500
+        // 当故障重试，于是永远落回同一条路径。
+        const first = (await (await post(db, { 'Idempotency-Key': KEY })).json()) as { id: string }
+
+        db.blindOnce(KEY)
+        const res = await post(db, { 'Idempotency-Key': KEY }, '9anime')
+        expect(res.status).toBe(409)
+        const body = (await res.json()) as Record<string, unknown>
+        expect(body.id).toBeUndefined()
+        expect(db.saves).toHaveLength(1)
+        expect(db.saves[0].id).toBe(first.id)
+    })
 })
