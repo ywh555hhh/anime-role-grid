@@ -96,7 +96,22 @@ function makeEnv(options: DbOptions = {}): { env: { DB: unknown }; calls: DbCall
                             throw new Error(`unexpected first(): ${sql}`)
                         },
                         async all() {
-                            if (sql.includes('save_items')) return { results: options.rows ?? [] }
+                            if (sql.includes('save_items')) {
+                                const rows = options.rows ?? []
+                                // 实现里的发布规则：没有 bangumi_id 的条目不上榜。
+                                // 这里按 SQL 是否带过滤条件模拟数据库行为——
+                                // 少了这条条件，测试里的“纯文本候选”就会漏进结果。
+                                const filterIds = /bangumi_id\s*>\s*0/i.test(sql)
+                                return {
+                                    results: filterIds
+                                        ? rows.filter(
+                                              (row) =>
+                                                  typeof row.bangumi_id === 'number' &&
+                                                  row.bangumi_id > 0,
+                                          )
+                                        : rows,
+                                }
+                            }
                             throw new Error(`unexpected all(): ${sql}`)
                         },
                         async run() {
@@ -217,5 +232,36 @@ describe('/api/stats/<templateId> period 与 templateId 校验', () => {
             expect(res.status).toBe(400)
         }
         expect(calls).toHaveLength(0)
+    })
+
+    it('没有 Bangumi id 的客户端纯文本条目不上榜', async () => {
+        const { env } = makeEnv({
+            exists: true,
+            rows: [
+                {
+                    slot_label: '本命',
+                    character_name: '真实角色',
+                    bangumi_id: 42,
+                    img_url: null,
+                    vote_count: 2,
+                },
+                {
+                    slot_label: '本命',
+                    character_name: '我来刷榜',
+                    bangumi_id: null,
+                    img_url: null,
+                    vote_count: 1,
+                },
+            ],
+        })
+
+        const res = await statsHandler(
+            makeContext(env, '/api/stats/classic?period=all', 'classic') as never,
+        )
+        expect(res.status).toBe(200)
+
+        const body = (await res.json()) as Record<string, Array<{ name: string }>>
+        expect(body['本命'].map((c) => c.name)).toEqual(['真实角色'])
+        await flush()
     })
 })

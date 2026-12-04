@@ -11,12 +11,14 @@
  *   1. 声明超限（Content-Length）时 413，且**不读请求体**
  *   2. 没声明长度、分块传输超限时同样 413（流式计数兜底）
  *   3. `items` 超过 30 条 / 字段类型不对 → 400，且不产生任何 D1 写入
- *   4. 正常存档：文本按上限截断、超长图片地址与 data:image 不落库
+ *   4. 模板必须真实存在、槽位不能越界，`slot_label` 取模板定义而不是客户端值
+ *   5. 单 IP 超过每小时配额 → 429，且不再写 D1
+ *   6. 正常存档：文本按上限截断、超长图片地址与 data:image 不落库
  *
  * 用 node 环境：服务端模块依赖 `crypto.subtle` 与 Web Streams。
  */
 import { beforeEach, describe, expect, it } from 'vitest'
-import { onRequestPost as saveHandler } from '../functions/api/save'
+import { SAVE_RATE_LIMIT, onRequestPost as saveHandler } from '../functions/api/save'
 
 // ---------------------------------------------------------------- 桩
 
@@ -28,7 +30,9 @@ interface DbCall {
 interface FakeDb {
     env: {
         DB: {
-            prepare: (sql: string) => { bind: (...binds: unknown[]) => DbCall }
+            prepare: (sql: string) => {
+                bind: (...binds: unknown[]) => DbCall & { first: () => Promise<unknown> }
+            }
             batch: (statements: DbCall[]) => Promise<void>
         }
         PRIVACY_SALT: string
@@ -37,19 +41,39 @@ interface FakeDb {
     batches: DbCall[][]
 }
 
-function makeEnv(): FakeDb {
+/**
+ * 模拟 D1。
+ *
+ * 内置模板不需要读库；自定义模板会走 `SELECT config FROM custom_templates`，
+ * 所以这里要能回应 `first()`。`custom` 里没有的 id 就返回 null（= 模板不存在）。
+ */
+function makeEnv(custom: Record<string, unknown> = {}): FakeDb {
     const prepared: DbCall[] = []
     const batches: DbCall[][] = []
+    const customConfigs = new Map(
+        Object.entries(custom).map(([id, config]) => [id, JSON.stringify(config)]),
+    )
 
     const env = {
         PRIVACY_SALT: 'test-salt',
         DB: {
             prepare(sql: string) {
                 return {
-                    bind(...binds: unknown[]): DbCall {
+                    bind(...binds: unknown[]): DbCall & { first: () => Promise<unknown> } {
                         const call = { sql, binds }
                         prepared.push(call)
-                        return call
+                        return {
+                            ...call,
+                            async first() {
+                                if (/FROM custom_templates/i.test(sql)) {
+                                    const id = String(binds[0])
+                                    return customConfigs.has(id)
+                                        ? { config: customConfigs.get(id) }
+                                        : null
+                                }
+                                throw new Error(`unexpected first(): ${sql}`)
+                            },
+                        }
                     },
                 }
             },
@@ -61,6 +85,10 @@ function makeEnv(): FakeDb {
 
     return { env, prepared, batches }
 }
+
+/** 只看写入语句（模板校验会多出一条 SELECT，不算写） */
+const writesOf = (db: FakeDb): DbCall[] =>
+    db.prepared.filter((call) => /^\s*(INSERT|UPDATE|DELETE)/i.test(call.sql))
 
 /**
  * 构造请求对象。
@@ -110,11 +138,12 @@ const jsonBody = (payload: unknown) =>
     JSON.stringify(payload)
 
 const validPayload = {
-    templateId: 'tpl-abc',
+    templateId: 'classic',
     customTitle: '我的网格',
     items: [
         {
-            label: '第一格',
+            // 客户端标签会被服务端换成模板定义里的标签（「本命」）
+            label: '客户端随便写的标签',
             character: {
                 name: '角色 A',
                 image: 'https://lain.bgm.tv/pic/crt/l/a.jpg',
@@ -150,7 +179,7 @@ describe('/api/save 体积上限', () => {
 
     it('没有 Content-Length 时，按实际读取字节数拒绝超限请求', async () => {
         const request = makeRequest({
-            body: jsonBody({ templateId: 'tpl-abc', items: [], pad: 'x'.repeat(70 * 1024) }),
+            body: jsonBody({ templateId: 'classic', items: [], pad: 'x'.repeat(70 * 1024) }),
         })
 
         const res = await post(request, db.env)
@@ -164,7 +193,7 @@ describe('/api/save 字段校验', () => {
     it('items 超过 30 条 → 400，不写 D1', async () => {
         const items = Array.from({ length: 31 }, (_, i) => ({ label: `slot-${i}` }))
         const res = await post(
-            makeRequest({ body: jsonBody({ templateId: 'tpl-abc', items }) }),
+            makeRequest({ body: jsonBody({ templateId: 'classic', items }) }),
             db.env,
         )
 
@@ -174,7 +203,7 @@ describe('/api/save 字段校验', () => {
 
     it('items 不是数组 → 400', async () => {
         const res = await post(
-            makeRequest({ body: jsonBody({ templateId: 'tpl-abc', items: 'nope' }) }),
+            makeRequest({ body: jsonBody({ templateId: 'classic', items: 'nope' }) }),
             db.env,
         )
 
@@ -186,7 +215,7 @@ describe('/api/save 字段校验', () => {
         const res = await post(
             makeRequest({
                 body: jsonBody({
-                    templateId: 'tpl-abc',
+                    templateId: 'classic',
                     items: [{ label: 123, character: { name: '角色 A' } }],
                 }),
             }),
@@ -201,7 +230,7 @@ describe('/api/save 字段校验', () => {
         const res = await post(
             makeRequest({
                 body: jsonBody({
-                    templateId: 'tpl-abc',
+                    templateId: 'classic',
                     items: [{ label: '第一格', character: { name: ['not', 'a', 'string'] } }],
                 }),
             }),
@@ -229,7 +258,7 @@ describe('/api/save 正常存档', () => {
         const res = await post(
             makeRequest({
                 body: jsonBody({
-                    templateId: 'tpl-abc',
+                    templateId: 'classic',
                     customTitle: longTitle,
                     items: [
                         {
@@ -267,7 +296,7 @@ describe('/api/save 正常存档', () => {
 
         // saves：标题截断到 100，设备类型来自 UA
         expect(save.sql).toContain('INSERT INTO saves')
-        expect(save.binds[1]).toBe('tpl-abc')
+        expect(save.binds[1]).toBe('classic')
         expect(save.binds[2]).toBe('T'.repeat(100))
         expect(save.binds[3]).toMatch(/^[0-9a-f]{64}$/)
         expect(save.binds[4]).toBe('Mobile')
@@ -279,8 +308,10 @@ describe('/api/save 正常存档', () => {
             expect(item.binds[0]).toBe(saveId)
         }
 
-        // 第一行：label/name/category 都截断
-        expect(first.binds[2]).toBe('L'.repeat(60))
+        // 第一行：槽位标签用模板定义（「本命」）而不是客户端提交的 longLabel；
+        // name/category 仍按上限截断
+        expect(first.binds[2]).toBe('本命')
+        expect(first.binds[2]).not.toBe(longLabel.slice(0, 60))
         expect(first.binds[3]).toBe('N'.repeat(80))
         expect(first.binds[5]).toBe(42)
         expect(first.binds[6]).toBe('c'.repeat(20))
@@ -293,12 +324,100 @@ describe('/api/save 正常存档', () => {
 
     it('空 items 仍写 saves（统计口径不变）', async () => {
         const res = await post(
-            makeRequest({ body: jsonBody({ templateId: 'tpl-abc', items: [] }) }),
+            makeRequest({ body: jsonBody({ templateId: 'classic', items: [] }) }),
             db.env,
         )
 
         expect(res.status).toBe(200)
         expect(db.prepared).toHaveLength(1)
         expect(db.prepared[0].sql).toContain('INSERT INTO saves')
+    })
+})
+
+describe('/api/save 模板与槽位校验', () => {
+    it('不存在的模板 → 400，写库前拒掉（只有一次存在性查询，没有 INSERT）', async () => {
+        const res = await post(
+            makeRequest({ body: jsonBody({ templateId: 'zzzzz', items: [] }) }),
+            db.env,
+        )
+
+        expect(res.status).toBe(400)
+        expect(await res.json()).toMatchObject({ error: 'Unknown template' })
+        expect(writesOf(db)).toHaveLength(0)
+        expect(db.batches).toHaveLength(0)
+    })
+
+    it('内置模板槽位越界 → 400，不写 D1', async () => {
+        // classic 只有 15 格；16 格仍在 MAX_ITEMS=30 以内，属于「错位槽位」
+        const items = Array.from({ length: 16 }, (_, i) => ({ label: `slot-${i}` }))
+        const res = await post(
+            makeRequest({ body: jsonBody({ templateId: 'classic', items }) }),
+            db.env,
+        )
+
+        expect(res.status).toBe(400)
+        expect(await res.json()).toMatchObject({ error: 'Slot index out of range' })
+        expect(writesOf(db)).toHaveLength(0)
+        expect(db.batches).toHaveLength(0)
+    })
+
+    it('自定义模板按 config.items 校验槽位，合法保存用模板标签落库', async () => {
+        const custom = makeEnv({ abcde: { cols: 2, items: ['甲', '乙'] } })
+
+        // 3 格 > 模板的 2 格 → 400，且不写 D1
+        let res = await post(
+            makeRequest({
+                body: jsonBody({
+                    templateId: 'abcde',
+                    items: [{ label: 'x' }, { label: 'y' }, { label: 'z' }],
+                }),
+            }),
+            custom.env,
+        )
+        expect(res.status).toBe(400)
+        expect(writesOf(custom)).toHaveLength(0)
+
+        // 2 格 → 200：标签来自模板 config，客户端标签被忽略
+        res = await post(
+            makeRequest({
+                body: jsonBody({
+                    templateId: 'abcde',
+                    items: [
+                        { label: '伪造标签', character: { name: '角色 A', bangumiId: 1 } },
+                        { label: '第二格', character: { name: '角色 B', bangumiId: 2 } },
+                    ],
+                }),
+            }),
+            custom.env,
+        )
+        expect(res.status).toBe(200)
+
+        const itemRows = writesOf(custom).filter((call) =>
+            call.sql.includes('INSERT INTO save_items'),
+        )
+        expect(itemRows.map((call) => call.binds[2])).toEqual(['甲', '乙'])
+    })
+})
+
+describe('/api/save 限流', () => {
+    it('单 IP 超过每小时配额 → 429，且不再写 D1', async () => {
+        const ip = '203.0.113.7'
+        const request = () =>
+            makeRequest({
+                body: jsonBody({ templateId: 'classic', items: [] }),
+                headers: { 'CF-Connecting-IP': ip },
+            })
+
+        for (let i = 0; i < SAVE_RATE_LIMIT.perIpPerHour; i++) {
+            const res = await post(request(), db.env)
+            expect(res.status).toBe(200)
+        }
+        const writesBefore = writesOf(db).length
+        expect(writesBefore).toBe(SAVE_RATE_LIMIT.perIpPerHour)
+
+        const res = await post(request(), db.env)
+        expect(res.status).toBe(429)
+        expect(res.headers.get('Retry-After')).toBe('3600')
+        expect(writesOf(db)).toHaveLength(writesBefore)
     })
 })

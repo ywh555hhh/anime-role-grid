@@ -226,6 +226,9 @@ WITH agg AS (
     FROM saves s
     JOIN save_items i ON i.save_id = s.id
     WHERE s.template_id = ?
+      -- 与 functions/api/stats 保持同一条发布规则：
+      -- 没有 Bangumi id 的客户端纯文本条目不上榜（否则可凭空造候选刷榜）。
+      AND i.bangumi_id IS NOT NULL AND i.bangumi_id > 0
     GROUP BY i.slot_label, i.character_name
 ),
 ranked AS (

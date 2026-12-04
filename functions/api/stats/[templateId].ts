@@ -265,7 +265,11 @@ async function updateStats(env: Env, templateId: string): Promise<StatsBySlot> {
         COUNT(DISTINCT s.user_hash) as vote_count
     FROM save_items i
     JOIN saves s ON i.save_id = s.id
-    WHERE s.template_id = ? 
+    WHERE s.template_id = ?
+      -- 只有能对应到 Bangumi 实体的条目才进公开榜单：
+      -- 匿名写入时 character_name 来自客户端，没有 id 的纯文本条目
+      -- 在旧逻辑里会直接成为一个候选，可以凭空刷榜。
+      AND i.bangumi_id IS NOT NULL AND i.bangumi_id > 0
     GROUP BY i.slot_label, i.character_name
     HAVING vote_count > 0
     ORDER BY i.slot_label, vote_count DESC
