@@ -35,11 +35,9 @@ function findButton(wrapper: VueWrapper, text: string) {
     return wrapper.findAll('button').find((b) => b.text().trim() === text)
 }
 
-/** 提示条容器：靠它独有的定位类找，不靠文案也不靠新加的角色 */
+/** 提示条容器：靠 `data-role="toast"` 找，不靠文案、不靠角色（第 16 轮换了定位类，锚点随之改成 data-role） */
 function toastBar(wrapper: VueWrapper) {
-    return wrapper
-        .findAll('div')
-        .find((d) => d.classes().includes('bottom-32') && d.classes().includes('z-[70]'))
+    return wrapper.findAll('div').find((d) => d.attributes('data-role') === 'toast')
 }
 
 describe('/hangla 提示条无障碍状态', () => {

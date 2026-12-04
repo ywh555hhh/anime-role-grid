@@ -1115,7 +1115,10 @@ const stateSummary = computed(() => ({
     </main>
 
     <!-- ===== PART 3 · 按钮区（导出是第一大按钮，PRD §3） ===== -->
-    <div class="shrink-0 bg-white border-t border-gray-200 px-2 pt-2 pb-2 flex flex-col gap-2" data-block="actions">
+    <!-- `relative` 是给底部轻提示当锚点的：提示条挂在 `bottom-full` 上，跟着这条按钮区走 ——
+         它原来是 `fixed bottom-32`（距视口底 128px），而这条按钮区在 390 屏上是 157~319px 高，
+         于是提示条落在按钮区**内部**，把「导出图片」这个主按钮的上半截盖住（实测 44px 盖住 20px）。 -->
+    <div class="relative shrink-0 bg-white border-t border-gray-200 px-2 pt-2 pb-2 flex flex-col gap-2" data-block="actions">
       <!-- 导出设置：折叠时只占一行，并直接把当前的导出效果写在摘要里 -->
       <button
         class="w-full flex items-center gap-2 px-2 py-2 min-h-10 rounded-lg bg-gray-50 border border-gray-200 text-left hg-ctl hover:border-gray-300"
@@ -1175,6 +1178,25 @@ const stateSummary = computed(() => ({
         <button class="btn-outline-gray text-xs px-2 py-2 min-h-10" @click="resetAll">重置</button>
         <button class="btn-outline-gray text-xs px-2 py-2 min-h-10 ml-auto" @click="showState = !showState">{{ showState ? '藏状态' : '看状态' }}</button>
       </div>
+
+      <!-- ===== 轻提示（非阻塞） =====
+           挂在按钮区上而不是视口上：`bottom-full + mb-2` 永远落在按钮区上方 8px，
+           按钮区因「导出设置」展开而长高时提示条自己跟着上移，不需要再维护一个魔数。 -->
+      <div
+        v-if="toast"
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        data-role="toast"
+        class="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 z-[70] px-3 py-2 rounded-lg bg-gray-900/90 text-white text-xs shadow-lg pointer-events-none max-w-[86vw] flex items-center gap-2"
+      >
+        <span class="text-center">{{ toast }}</span>
+        <button
+          v-if="toastAction"
+          class="pointer-events-auto shrink-0 inline-flex items-center justify-center px-2 min-h-10 font-bold text-primary underline rounded hg-ctl hover:text-primary-hover"
+          @click="runToastAction"
+        >{{ toastAction.label }}</button>
+      </div>
     </div>
 
     <!-- ===== PART 4 · 原型提示条 ===== -->
@@ -1187,22 +1209,6 @@ const stateSummary = computed(() => ({
           头部:{{ headerMode === 'full' ? '完整' : '紧凑' }}
         </button>
       </div>
-    </div>
-
-    <!-- ===== 轻提示（非阻塞） ===== -->
-    <div
-      v-if="toast"
-      role="status"
-      aria-live="polite"
-      aria-atomic="true"
-      class="fixed left-1/2 -translate-x-1/2 bottom-32 z-[70] px-3 py-2 rounded-lg bg-gray-900/90 text-white text-xs shadow-lg pointer-events-none max-w-[86vw] flex items-center gap-2"
-    >
-      <span class="text-center">{{ toast }}</span>
-      <button
-        v-if="toastAction"
-        class="pointer-events-auto shrink-0 inline-flex items-center justify-center px-2 min-h-10 font-bold text-primary underline rounded hg-ctl hover:text-primary-hover"
-        @click="runToastAction"
-      >{{ toastAction.label }}</button>
     </div>
 
     <!-- ===== 导出结果 ===== -->

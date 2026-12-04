@@ -72,11 +72,9 @@ function findButton(wrapper: VueWrapper, text: string) {
     return wrapper.findAll('button').find((b) => b.text().trim() === text)
 }
 
-/** 提示条容器：右下角常驻的 fixed 层，靠它独有的定位类找，不靠文案 */
+/** 提示条容器：靠 `data-role="toast"` 找（第 16 轮把定位类从 `bottom-32` 换掉了，不再拿定位类当锚点） */
 function toastBar(wrapper: VueWrapper) {
-    return wrapper
-        .findAll('div')
-        .find((d) => d.classes().includes('bottom-32') && d.classes().includes('z-[70]'))
+    return wrapper.findAll('div').find((d) => d.attributes('data-role') === 'toast')
 }
 
 const toastText = (wrapper: VueWrapper) => (toastBar(wrapper)?.text() ?? '').replace(/\s+/g, '')
