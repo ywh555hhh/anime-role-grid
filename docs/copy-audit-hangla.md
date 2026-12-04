@@ -1116,3 +1116,70 @@ google-chrome --headless=new --remote-debugging-port=9222 --user-data-dir=/tmp/c
 ## 六、队列状态
 
 `backlog.md` 里现在有 1 条可做（`toast` 的 `aria-live`）、2 条风险区等拍板、本轮这条已勾。
+
+---
+
+# 第 14 轮 · 提示条的无障碍状态（B 阶段；文案删 0 处）
+
+> 队列：本轮取 `backlog.md` 里唯一一条不含 BLOCKED 的 `- [ ]`（第 13 轮结尾登记的遗留：
+> 「提示条没有 `role="status"` / `aria-live`，读屏听不到」）。属 **B 美化·状态**，不是减字轮。
+
+## 一、本轮审计表（`文件:行 | 原文 | 命中规则 | 处理 | 理由`）
+
+| 文件:行 | 原文 | 命中规则 | 处理 | 理由 |
+|---|---|---|---|---|
+| HanglaProto.vue:1194-1195（提示条根节点） | *（无文案；缺 `role="status"` / `aria-live`）* | — | **保留原文案，补 3 个 ARIA 属性** | 本轮是状态位修缺，不是删字。文案 `已重置` / `已恢复` / `撤销` 一个字没动（第 7 轮已收敛过） |
+| HanglaProto.vue:1200 | `已重置` | — | **保留** | 状态（第 7 轮已按 R2 删掉复述半句，8 汉字，未超 15 字限额） |
+| HanglaProto.vue:1204 | `撤销`（动作标签） | R1 反向不成立 | **保留** | 删掉后无法知道这颗键做什么（基线表动作标签类，登记在案） |
+| HanglaProto.vue:322 | `已恢复` | — | **保留** | 撤销后的状态句，同上 8 → 9 汉字以内 |
+
+- 按 R1..R7 分布：**全部 0**（本轮无文案判定命中：没有一句话被删，也没有一句话被改写）。
+- 页面文案单元 **54 → 54**（未变）。必需信息 11 条（限额 1 / 单位 9 / 不可逆警告 1）**一条未动**。
+
+## 二、改了什么（语义，不动视觉）
+
+| 位置 | 改前 | 改后 |
+|---|---|---|
+| 提示条根节点 `div`（`bottom-32 z-[70]`） | 只有 `v-if="toast"` + class，无角色、无 live region → 读屏静默 | `role="status"` + `aria-live="polite"` + `aria-atomic="true"` |
+
+三个属性各自的作用：
+
+1. `role="status"` —— 隐式 `aria-live="polite"` + `aria-atomic="true"` 的语义兜底，老读屏也认；
+2. `aria-live="polite"` —— 显式声明，不打断用户当前朗读（提示条本来就是非阻塞的，语气必须一致）；
+3. `aria-atomic="true"` —— **整条念**（「已重置 撤销」），而不是只念插入的那一小块；
+   否则可能只念出「撤销」而丢掉「发生了什么」。
+
+撤销键的**可访问性没被 live region 吃掉**：`<button>` 仍是原生按钮，未加 `tabindex="-1"`、未 `disabled`，
+`pointer-events-auto` 只影响鼠标命中（父层 `pointer-events-none`），不影响键盘焦点。
+
+## 三、视觉影响（改前 / 改后）
+
+| 容器 | 改前 | 改后 | 影响控件 |
+|---|---|---|---|
+| 提示条根节点 | class 串 `fixed left-1/2 -translate-x-1/2 bottom-32 z-[70] px-3 py-2 rounded-lg bg-gray-900/90 text-white text-xs shadow-lg pointer-events-none max-w-[86vw] flex items-center gap-2` | **同一串，逐字未变** | 无 |
+
+结论：**零视觉位移**。diff 里只有 3 行属性插入，无 `class` / `:class` / 间距 / 字号 / 色值 / 圆角 / 阴影改动，
+所以本轮不产生「间距从多少到多少」，也不涉及色板与字号阶梯。
+
+## 四、验证
+
+1. `npm run build` 绿（`HanglaProto-*.js` 40.70 kB）。
+2. `npx vitest run` 绿：**39 个文件 / 233 例**全过（新增 `tests/hangla-toast-a11y.test.ts` 3 例）。
+3. 新增用例钉住四件事：
+   - **A 源码层**：截取「轻提示」模板段，断言 `role="status"` + `aria-live="polite"` 存在，且正则要求它们挂在
+     `v-if="toast"` 的**根节点**上（不是内层 span —— 只念半句等于没念）；
+   - **B 渲染层**：点「重置」后，真实 DOM 上 `role=status` / `aria-live=polite` / `aria-atomic=true` 齐备；
+   - **C 撤销键可聚焦**：`tabindex` 不是 `-1`、无 `disabled`、有可读名称 `撤销` —— 防「加了 live region 却把键弄成不可 Tab」；
+   - **D 不留空容器**：假时钟推进 7 秒后提示条整个不渲染，页面 `[role="status"]` 数量为 0（否则读屏会念空串）。
+   - **反向验证（改坏 → 红）**：删掉三个属性 → A / B（及 D 里那句「撤销后的新提示同样是 live region」）全红；改回即绿。
+4. 文案计数：页面仍 54（本轮无文案增删，审计表 R1..R7 全 0）。
+
+## 五、未动、留给后续轮次
+
+- 待拍板①②③ 未变（品牌副标题 / 「忘掉全部记忆」不可逆警告 / `导出失败：{{err}}` 是否必需信息）。
+- 待拍板④（第 13 轮登记）：`已加载 N 条 / 共 M 条` 同屏两处是否收敛 —— 需人决定信息位置。
+- 无新增登记：A 阶段挂账已清空，B 阶段队列（见 `backlog.md`）在本轮之后只剩风险区。
+
+## 六、队列状态
+
+`backlog.md` 已无「不含 BLOCKED 的 `- [ ]`」条目，剩余 3 条全在风险区等拍板。

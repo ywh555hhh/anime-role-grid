@@ -1192,6 +1192,9 @@ const stateSummary = computed(() => ({
     <!-- ===== 轻提示（非阻塞） ===== -->
     <div
       v-if="toast"
+      role="status"
+      aria-live="polite"
+      aria-atomic="true"
       class="fixed left-1/2 -translate-x-1/2 bottom-32 z-[70] px-3 py-2 rounded-lg bg-gray-900/90 text-white text-xs shadow-lg pointer-events-none max-w-[86vw] flex items-center gap-2"
     >
       <span class="text-center">{{ toast }}</span>
