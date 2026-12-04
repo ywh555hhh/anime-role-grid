@@ -1337,8 +1337,16 @@ const stateSummary = computed(() => ({
               >{{ placedByUid.get(it.uid)?.name }}</div>
             </button>
           </div>
-          <!-- 列表末尾的状态。加载中的入口在下方那条常驻栏里（保证任何情况下都能手动点） -->
-          <div class="h-8 flex items-center justify-center text-[10px] text-gray-400">
+          <!-- 列表末尾的状态。加载中的入口在下方那条常驻栏里（保证任何情况下都能手动点）。
+               这一行只在真的有话说时才占位：三种状态都不成立（= 还有下一页、正在自动加载）时
+               它原本是个 32px 的空盒子，把结果区底部白留了一截。
+               高度也从固定 32 改成「至少 32」——里面的「加载失败，重试」是 40px 的键，
+               固定在 32 的行里要塞进去只能上下各溢 4px，压到上一行卡片。 -->
+          <div
+            v-if="loadMoreError || (!hasMore && (reachedCap || results.length))"
+            class="min-h-8 flex items-center justify-center text-[10px] text-gray-400"
+            data-role="results-tail"
+          >
             <template v-if="loadMoreError">
               <button class="inline-flex items-center justify-center px-3 min-h-10 underline text-amber-600 rounded hg-ctl hover:text-amber-700" @click="loadMore">加载失败，重试</button>
             </template>
