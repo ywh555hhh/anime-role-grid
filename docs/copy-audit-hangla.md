@@ -1289,9 +1289,9 @@ google-chrome --headless=new --remote-debugging-port=9222 --user-data-dir=/tmp/c
 | 文件:行 | 原文 | 命中规则 | 处理 | 理由 |
 |---|---|---|---|---|
 | HanglaProto.vue:1193 | `{{ toast }}`（提示内容，如 `已重置`） | — | **保留** | 状态播报，不是解释句；本轮只改它所在容器的定位锚点 |
-| HanglaProto.vue:1197 | `{{ toastAction.label }}`（`撤销`） | R1 反向 | **保留** | 删掉后提示条只剩「发生了某事」，用户不知道还能撤销 → 属会做错的操作 |
+| HanglaProto.vue:1198 | `{{ toastAction.label }}`（`撤销`） | R1 反向 | **保留** | 删掉后提示条只剩「发生了某事」，用户不知道还能撤销 → 属会做错的操作 |
 | HanglaProto.vue:1121 | *（无文案）* | — | **改 class**：`actions` 块补 `relative` | 给提示条一个「按邻居定位」的参照物，不再是视口 |
-| HanglaProto.vue:1183–1203 | *（无文案）* | — | **移动节点 + 改 class**：`fixed … bottom-32` → `absolute bottom-full … mb-2`，并挂到 `actions` 块内 | 本轮是 B 阶段层级/锚点问题，不是减字；文案一个字没动 |
+| HanglaProto.vue:1181–1199 | *（无文案）* | — | **移动节点 + 改 class**：`fixed … bottom-32` → `absolute bottom-full … mb-2`，并挂到 `actions` 块内 | 本轮是 B 阶段层级/锚点问题，不是减字；文案一个字没动 |
 
 - 按 R1..R7 分布：**全部 0**（无一句文案被删、被改写、被替换；本轮未新增任何文字）。
 - 页面文案单元 **54 → 54**（未变）。必需信息 11 条（限额 1 / 单位 9 / 不可逆警告 1）一条未动。
