@@ -4,7 +4,8 @@
  *
  * 背景：这个接口匿名可写，旧实现 `await request.json()` 之后只检查
  * `Array.isArray(items)`，于是体积、条数、字段类型/长度全由客户端决定。
- * 现在在解析前限制 64 KiB、最多 30 个槽位，并用 zod 校验字段类型；
+ * 现在在解析前限制 64 KiB、最多 60 个槽位（与建模板上限对齐），并用 zod 校验字段类型；
+ * 槽位数超过目标模板的格数仍按错位槽位拒掉。
  * 用户可见文本（label/customTitle/角色名）超长时截断而不是整单失败。
  *
  * 这个文件守住：
@@ -190,8 +191,8 @@ describe('/api/save 体积上限', () => {
 })
 
 describe('/api/save 字段校验', () => {
-    it('items 超过 30 条 → 400，不写 D1', async () => {
-        const items = Array.from({ length: 31 }, (_, i) => ({ label: `slot-${i}` }))
+    it('items 超过 60 条 → 400，不写 D1', async () => {
+        const items = Array.from({ length: 61 }, (_, i) => ({ label: `slot-${i}` }))
         const res = await post(
             makeRequest({ body: jsonBody({ templateId: 'classic', items }) }),
             db.env,
@@ -348,7 +349,7 @@ describe('/api/save 模板与槽位校验', () => {
     })
 
     it('内置模板槽位越界 → 400，不写 D1', async () => {
-        // classic 只有 15 格；16 格仍在 MAX_ITEMS=30 以内，属于「错位槽位」
+        // classic 只有 15 格；16 格没超过全局上限（60），属于「错位槽位」
         const items = Array.from({ length: 16 }, (_, i) => ({ label: `slot-${i}` }))
         const res = await post(
             makeRequest({ body: jsonBody({ templateId: 'classic', items }) }),

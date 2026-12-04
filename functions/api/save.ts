@@ -10,11 +10,18 @@ interface Env {
     PRIVACY_SALT?: string;
 }
 
-/** 请求体硬上限：超过就拒，连 JSON 都不解析（64 KiB 足够 30 个槽位的正常存档） */
+/** 请求体硬上限：超过就拒，连 JSON 都不解析（64 KiB 足够 60 个槽位的正常存档） */
 const MAX_BODY_BYTES = 64 * 1024;
 
-/** 一次提交最多槽位数（3x3 ~ 5x6 的网格都够用） */
-const MAX_ITEMS = 30;
+/**
+ * 一次提交最多槽位数：与建模板（`template/create.ts` 的 60 格）对齐。
+ *
+ * 这里只是「不可能更长的数组」的粗筛；真正的上限是目标模板的槽位数，
+ * 后面会按 `resolveTemplateSlotLabels()` 的结果再卡一次（超出的按错位槽位拒掉）。
+ * 历史教训：这里曾经写 30，而 UI 能建 6×6=36 格，于是 31 格以上的模板
+ * 永远存不进云端（哪怕只填一格，前端也会提交完整槽位数组）。
+ */
+const MAX_ITEMS = 60;
 
 /**
  * templateId 允许的字符：内置模板（`classic`、`char_1x1`）与自定义模板

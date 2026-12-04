@@ -179,6 +179,28 @@ describe('模板主链路（create → get → save）', () => {
         expect(e.DB.batchedSql.filter((s) => /INSERT INTO save_items/i.test(s))).toHaveLength(2)
     })
 
+    it('6×6 = 36 格模板能存完整槽位数组（存档上限与建模板对齐）', async () => {
+        // 回归：/api/save 曾把 items 卡在 30 条，而建模板允许 60 格、UI 能建 6×6=36 格，
+        // 于是 31 格以上的模板哪怕只填一格也永远存不进云端。
+        const labels = Array.from({ length: 36 }, (_, i) => `格子${i + 1}`)
+        const created = await create(
+            e,
+            { title: '六乘六模板', config: { cols: 6, items: labels } },
+            nextIp(),
+        )
+        expect(created.status).toBe(200)
+
+        const items = labels.map((label, i) => ({
+            label,
+            character: { name: `角色${i + 1}`, bangumiId: i + 1, category: 'character', subjectType: 'anime' },
+        }))
+        const { status, json } = await save(e, { templateId: created.json.id, items }, nextIp())
+
+        expect(status).toBe(200)
+        expect(json.success).toBe(true)
+        expect(e.DB.batchedSql.filter((s) => /INSERT INTO save_items/i.test(s))).toHaveLength(36)
+    })
+
     it('保存到不存在的模板 → 400，一次 batch 都没有', async () => {
         const { status } = await save(
             e,
