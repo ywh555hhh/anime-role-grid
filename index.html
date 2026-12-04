@@ -129,10 +129,26 @@
         document.body.appendChild(box);
       }
 
+      // 只有本站自己的资源挂了才是致命的。
+      //
+      // Cloudflare 会在响应里注入跨域的 `static.cloudflareinsights.com/beacon.min.js`
+      // （Web Analytics），Google Fonts 也是跨域的。它们被广告拦截器/网络屏蔽挡住时
+      // 与本页能不能渲染毫无关系 —— 旧逻辑只看 tagName，于是 beacon 一失败就报
+      // 「页面没能加载出来」，等 Vue 挂载完再把提示撤掉，用户看到的就是一闪而过的错误页。
+      function isCriticalAsset(node) {
+        var url = node.src || node.href || '';
+        if (!url) return true;
+        try {
+          return new URL(url, location.href).origin === location.origin;
+        } catch (err) {
+          return false;
+        }
+      }
+
       // 1) 静态资源本身就没下来：脚本/样式加载失败会冒泡到这里（捕获阶段）
       window.addEventListener('error', function (e) {
         var t = e.target;
-        if (t && (t.tagName === 'SCRIPT' || t.tagName === 'LINK')) {
+        if (t && (t.tagName === 'SCRIPT' || t.tagName === 'LINK') && isCriticalAsset(t)) {
           var name = (t.src || t.href || '').split('/').pop().split('?')[0];
           failBecause('加载 ' + name + ' 失败，通常是网络拦截或缓存与最新版本错配');
         }
