@@ -21,6 +21,7 @@
  */
 import 'dotenv/config'
 import fs from 'node:fs'
+import { pathToFileURL } from 'node:url'
 
 /** Bangumi subject 类型（POST /v0/search/subjects 的 filter.type） */
 const SUBJECT_TYPE = {
@@ -31,7 +32,7 @@ const SUBJECT_TYPE = {
     real: 6,
 } as const
 
-type Case = {
+export type Case = {
     /** 用例名，也是 --case 的匹配串 */
     name: string
     /** 关键词 */
@@ -45,7 +46,7 @@ type Case = {
 }
 
 /** 覆盖率对齐 src/logic/search.ts 支持的 searchType：角色 / 人物 / 作品 5 类 + 年份 */
-const CASES: Case[] = [
+export const CASES: Case[] = [
     { name: 'person-voice-actor', keyword: '花泽香菜', endpoint: 'persons', why: '人物搜索（声优）' },
     { name: 'person-director', keyword: '新海诚', endpoint: 'persons', why: '人物搜索（监督）' },
     { name: 'character', keyword: '鲁路修', endpoint: 'characters', why: '角色搜索' },
@@ -64,15 +65,13 @@ const CASES: Case[] = [
     },
 ]
 
-const argv = process.argv.slice(2)
-const flag = (name: string): string | undefined => {
-    const i = argv.indexOf(`--${name}`)
-    return i === -1 ? undefined : argv[i + 1]
-}
+const DEFAULT_LIMIT = 3
 
-const limit = Number(flag('limit') ?? 3)
-const only = flag('case')
-const jsonOut = flag('json')
+/**
+ * 与 `functions/api/search.ts` 的 MAX_LIMIT 对齐：探针是代理行为的手工验证，
+ * 发一个代理本身会拒绝的 limit 只会得到「探针能跑、线上不能」的错觉。
+ */
+const MAX_LIMIT = 20
 
 const token = process.env.BANGUMI_TOKEN || process.env.VITE_BANGUMI_ACCESS_TOKEN
 const userAgent = process.env.BANGUMI_USER_AGENT || process.env.VITE_BANGUMI_USER_AGENT || 'oshigrid-probe/1.0'
@@ -95,8 +94,36 @@ interface Result {
     error?: string
 }
 
-async function probe(c: Case): Promise<Result> {
-    const body: Record<string, unknown> = { keyword: c.keyword, limit }
+/** 解析并校验 --limit；缺值、非整数、越界都在发请求之前报错 */
+export function parseLimit(
+    raw: string | undefined,
+): { ok: true; value: number } | { ok: false; error: string } {
+    const text = raw?.trim() ?? ''
+    if (text === '') {
+        return { ok: false, error: `--limit 缺少值（例：--limit 5，范围 1~${MAX_LIMIT}）` }
+    }
+    if (!/^[0-9]+$/.test(text)) {
+        return { ok: false, error: `--limit 必须是 1~${MAX_LIMIT} 的整数，收到 "${raw}"` }
+    }
+    const value = Number(text)
+    if (!Number.isSafeInteger(value) || value < 1 || value > MAX_LIMIT) {
+        return { ok: false, error: `--limit 必须是 1~${MAX_LIMIT} 的整数，收到 "${raw}"` }
+    }
+    return { ok: true, value }
+}
+
+/**
+ * 构造一次 Bangumi 搜索请求。
+ *
+ * 分页参数只放 URL：Bangumi v0 的搜索**不读 body 里的 limit/offset**，
+ * 与 `functions/api/search.ts` 保持一致。放 body 里会让 `--limit 5`
+ * 打印 5 条，实际却是上游默认页长，探针结果与代理行为对不上。
+ */
+export function buildSearchRequest(c: Case, limit: number): { url: string; init: RequestInit } {
+    const url = new URL(`https://api.bgm.tv/v0/search/${c.endpoint}`)
+    url.searchParams.set('limit', String(limit))
+
+    const body: Record<string, unknown> = { keyword: c.keyword }
     if (c.endpoint === 'subjects') body.filter = { type: [c.subjectType] }
 
     const headers: Record<string, string> = {
@@ -105,12 +132,17 @@ async function probe(c: Case): Promise<Result> {
     }
     if (token) headers.Authorization = `Bearer ${token}`
 
+    return {
+        url: url.toString(),
+        init: { method: 'POST', headers, body: JSON.stringify(body) },
+    }
+}
+
+export async function probe(c: Case, limit: number): Promise<Result> {
+    const { url, init } = buildSearchRequest(c, limit)
+
     try {
-        const res = await fetch(`https://api.bgm.tv/v0/search/${c.endpoint}`, {
-            method: 'POST',
-            headers,
-            body: JSON.stringify(body),
-        })
+        const res = await fetch(url, init)
         if (!res.ok) {
             return { case: c, status: res.status, ok: false, hits: [], error: (await res.text()).slice(0, 300) }
         }
@@ -135,7 +167,25 @@ function print(r: Result): void {
     if (r.error) console.log(`   错误: ${r.error}`)
 }
 
-async function main(): Promise<void> {
+export async function main(args: string[] = process.argv.slice(2)): Promise<number> {
+    const flag = (name: string): string | undefined => {
+        const i = args.indexOf(`--${name}`)
+        return i === -1 ? undefined : args[i + 1]
+    }
+
+    let limit = DEFAULT_LIMIT
+    if (args.includes('--limit')) {
+        const parsed = parseLimit(flag('limit'))
+        if (!parsed.ok) {
+            console.error(parsed.error)
+            return 1
+        }
+        limit = parsed.value
+    }
+
+    const only = flag('case')
+    const jsonOut = flag('json')
+
     if (!token) {
         console.error('缺少 token：设置 BANGUMI_TOKEN（或 VITE_BANGUMI_ACCESS_TOKEN）。不给 token 也能跑，但会被限流。')
     }
@@ -143,13 +193,13 @@ async function main(): Promise<void> {
     const selected = only ? CASES.filter((c) => c.name.includes(only)) : CASES
     if (selected.length === 0) {
         console.error(`--case "${only}" 没有匹配的用例。可用：${CASES.map((c) => c.name).join(', ')}`)
-        process.exit(2)
+        return 2
     }
 
     console.log(`Bangumi 搜索探针：${selected.length} 个用例，limit=${limit}，UA=${userAgent}`)
     const results: Result[] = []
     for (const c of selected) {
-        const r = await probe(c)
+        const r = await probe(c, limit)
         results.push(r)
         print(r)
     }
@@ -161,7 +211,10 @@ async function main(): Promise<void> {
 
     const failed = results.filter((r) => !r.ok)
     console.log(`\n${results.length - failed.length}/${results.length} 通过${failed.length ? `，失败：${failed.map((r) => r.case.name).join(', ')}` : ''}`)
-    process.exit(failed.length ? 1 : 0)
+    return failed.length ? 1 : 0
 }
 
-void main()
+// 只有被当作脚本直接执行时才跑；测试 import 本模块不应打真实网络。
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+    void main().then((code) => process.exit(code))
+}
