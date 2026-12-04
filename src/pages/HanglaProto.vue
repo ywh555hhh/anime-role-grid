@@ -990,7 +990,7 @@ const stateSummary = computed(() => ({
   <div class="h-[100dvh] flex flex-col bg-gray-50 text-gray-900 overflow-hidden select-none">
 
     <!-- ===== PART 1 · 品牌主视图 ===== -->
-    <header class="shrink-0 bg-white border-b border-gray-100 px-3" data-block="header" :class="headerMode === 'full' ? 'pt-5 pb-3' : 'py-2'">
+    <header class="shrink-0 bg-white border-b border-gray-100 px-2" data-block="header" :class="headerMode === 'full' ? 'pt-5 pb-3' : 'py-2'">
       <div v-if="headerMode === 'full'" class="flex flex-col items-center gap-2">
         <img src="/logo.png" alt="我推的格子" class="w-14 h-14 object-contain" />
         <h1 class="font-bold tracking-widest text-2xl" style="font-family: 'Noto Serif SC', serif;">
@@ -1054,7 +1054,7 @@ const stateSummary = computed(() => ({
             />
             <button
               v-if="editMode"
-              class="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-red-500 text-white text-[9px] leading-none"
+              class="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-red-500 text-white text-[9px] leading-none flex items-center justify-center"
               aria-label="移除物品"
               @click.stop="removeItem(tier, it.uid)"
             >✕</button>
@@ -1072,17 +1072,17 @@ const stateSummary = computed(() => ({
         </VueDraggable>
 
         <!-- 编辑控件 -->
-        <div v-if="editMode" class="shrink-0 flex flex-col justify-center gap-1 pr-1">
+        <div v-if="editMode" class="shrink-0 flex flex-col items-center justify-center gap-1 pr-1">
           <input
             type="color"
             :value="tier.color"
             class="w-6 h-5 p-0 border-0 bg-transparent"
             @input="recolorTier(tier, ($event.target as HTMLInputElement).value)"
           />
-          <div class="flex gap-1">
-            <button class="text-[10px] px-1 bg-gray-100 rounded" aria-label="上移层级" @click="moveTier(ti, -1)">▲</button>
-            <button class="text-[10px] px-1 bg-gray-100 rounded" aria-label="下移层级" @click="moveTier(ti, 1)">▼</button>
-            <button class="text-[10px] px-1 bg-red-50 text-red-500 rounded" aria-label="删除层级" @click="removeTier(tier)">✕</button>
+          <div class="flex items-center gap-1">
+            <button class="w-4 h-4 flex items-center justify-center text-[10px] leading-none bg-gray-100 rounded" aria-label="上移层级" @click="moveTier(ti, -1)">▲</button>
+            <button class="w-4 h-4 flex items-center justify-center text-[10px] leading-none bg-gray-100 rounded" aria-label="下移层级" @click="moveTier(ti, 1)">▼</button>
+            <button class="w-4 h-4 flex items-center justify-center text-[10px] leading-none bg-red-50 text-red-500 rounded" aria-label="删除层级" @click="removeTier(tier)">✕</button>
           </div>
         </div>
       </div>
@@ -1134,7 +1134,7 @@ const stateSummary = computed(() => ({
         />
         <div class="flex items-center gap-2">
           <button
-            class="flex-1 flex items-center justify-center gap-1 text-xs px-2 py-2 rounded-md border bg-white"
+            class="flex-1 flex items-center justify-center gap-1 text-xs px-3 py-2 rounded-md border bg-white"
             :class="showItemNames ? 'border-primary text-primary' : 'border-gray-300 text-gray-500'"
             @click="showItemNames = !showItemNames"
           >
@@ -1142,7 +1142,7 @@ const stateSummary = computed(() => ({
             显示名字
           </button>
           <button
-            class="flex-1 flex items-center justify-center gap-1 text-xs px-2 py-2 rounded-md border bg-white"
+            class="flex-1 flex items-center justify-center gap-1 text-xs px-3 py-2 rounded-md border bg-white"
             :class="showQrCode ? 'border-primary text-primary' : 'border-gray-300 text-gray-500'"
             @click="showQrCode = !showQrCode"
           >
@@ -1211,7 +1211,7 @@ const stateSummary = computed(() => ({
         style="height: 100vh; height: 100dvh"
       >
         <!-- 顶栏 -->
-        <div class="shrink-0 bg-white px-3 pt-2 flex items-center gap-2" data-block="picker-head">
+        <div class="shrink-0 bg-white px-2 pt-2 flex items-center gap-2" data-block="picker-head">
           <span class="text-sm font-black">加进榜里</span>
           <button class="ml-auto text-gray-400 text-xl leading-none px-1" aria-label="关闭" @click="closeDialog">×</button>
         </div>
@@ -1261,7 +1261,7 @@ const stateSummary = computed(() => ({
               class="shrink-0 flex items-center gap-1 text-[11px] font-bold rounded px-3 py-1 border"
               :class="activeFilterCount ? 'border-primary text-primary bg-white' : 'border-gray-200 text-gray-600 bg-gray-50'"
               @click="filterSheetOpen = true"
-            ><span class="i-carbon-filter" />筛选<span v-if="activeFilterCount">（{{ activeFilterCount }}）</span></button>
+            ><span class="i-carbon-filter" /><span>筛选<span v-if="activeFilterCount">（{{ activeFilterCount }}）</span></span></button>
             <span class="text-[11px] text-gray-400 truncate">{{ activeFilterSummary }}</span>
             <button
               v-if="activeFilterCount"
@@ -1430,7 +1430,7 @@ const stateSummary = computed(() => ({
         -->
         <div
           v-if="hasMore || loadingMore"
-          class="shrink-0 bg-white border-t border-gray-100 px-3 py-2 flex items-center gap-2"
+          class="shrink-0 bg-white border-t border-gray-100 px-2 py-2 flex items-center gap-2"
         >
           <span class="text-[10px] text-gray-400 flex-1">
             已加载 {{ rawResults.length }} 条<span v-if="totalCount"> / 共 {{ totalCount }} 条</span>
@@ -1443,7 +1443,7 @@ const stateSummary = computed(() => ({
         </div>
 
         <!-- 底部：已选 N + 添加 -->
-        <div class="shrink-0 bg-white border-t-2 border-primary/30 px-3 py-2 flex items-center gap-2" data-block="picker-footer">
+        <div class="shrink-0 bg-white border-t-2 border-primary/30 px-2 py-2 flex items-center gap-2" data-block="picker-footer">
           <span class="text-xs text-gray-500">
             已选 <b class="text-primary text-base">{{ selectedItems.length }}</b> 个
           </span>
