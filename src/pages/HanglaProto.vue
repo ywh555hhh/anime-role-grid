@@ -19,7 +19,7 @@
  *   于是不需要托盘、不需要拖拽门槛、也不需要候选池。
  *
  * 仍然保留：
- *   - 层内/跨层拖动（长按拾起）—— 用于「排完之后微调」
+ *   - 层内/跨层拖动（长按拾起）—— 排完之后微调
  *   - 层级编辑（改名/改色/增删/上下移）、撤销重做
  *   - 品牌头 紧凑/完整 切换（PRD §7.2 的取舍）
  *
@@ -135,7 +135,7 @@ const YEAR_FILTERS: Array<{ key: YearKey; label: string; range?: string[] }> = [
 
 // ---------------------------------------------------------------- 类型
 
-/** 榜上的一个物品。可选字段来自 Bangumi 返回，用于展示评分/年份，也用于排序 */
+/** 榜上的一个物品。可选字段来自 Bangumi 返回，展示评分/年份与排序都会读到 */
 interface BoardItem {
     /**
      * 真正唯一的键。
@@ -518,7 +518,7 @@ const usedFallback = ref(false)
 const availableSorts = computed(() => SORTS_BY_KIND[KIND_QUERY[kind.value].searchMode])
 const isSubject = computed(() => KIND_QUERY[kind.value].searchMode === 'subject')
 
-/** 结果里出现过的平台（用于生成平台筛选项，不必写死） */
+/** 结果里出现过的平台（据此生成平台筛选项，不必写死） */
 const platformOptions = computed(() => {
     const set = new Set<string>()
     // 必须用 rawResults：用过滤后的 results 的话，
@@ -1196,10 +1196,7 @@ const stateSummary = computed(() => ({
           <img :src="exportedUrl" class="max-w-full h-auto rounded shadow-2xl bg-white" />
         </div>
         <div class="shrink-0 bg-black/90 px-3 py-3 flex items-center gap-2" @click.stop>
-          <p class="text-[11px] text-gray-300 flex-1 leading-tight">
-            iOS 上<b class="text-white">长按图片</b>保存到相册；桌面端可右键另存。
-          </p>
-          <a :href="exportedUrl" download="hangla.png" class="btn-primary px-3 py-2 text-xs">下载</a>
+          <a :href="exportedUrl" download="hangla.png" class="btn-primary px-3 py-2 text-xs ml-auto">下载</a>
           <button class="text-gray-300 text-xs px-2 py-2" @click="exportedUrl = ''">关闭</button>
         </div>
       </div>
@@ -1297,7 +1294,7 @@ const stateSummary = computed(() => ({
             <div>没搜到。换个关键词，或清空关键词直接看榜。</div>
             <!-- 筛选把结果滤空时，直接给出路，而不是只告诉用户「没搜到」 -->
             <button v-if="activeFilterCount" class="mt-2 text-primary text-xs underline" @click="clearFilters">
-              清空筛选试试
+              清空筛选
             </button>
           </div>
           <div v-else class="grid grid-cols-3 gap-2">
@@ -1329,10 +1326,10 @@ const stateSummary = computed(() => ({
           <!-- 列表末尾的状态。加载中的入口在下方那条常驻栏里（保证任何情况下都能手动点） -->
           <div class="h-8 flex items-center justify-center text-[10px] text-gray-400">
             <template v-if="loadMoreError">
-              <button class="underline text-amber-600" @click="loadMore">加载失败，点这里重试</button>
+              <button class="underline text-amber-600" @click="loadMore">加载失败，重试</button>
             </template>
             <template v-else-if="!hasMore && reachedCap">
-              结果很多 · 已加载 {{ rawResults.length }} 条，输入关键词能更快找到
+              结果很多 · 已加载 {{ rawResults.length }} 条
             </template>
             <template v-else-if="!hasMore && results.length">没有更多了</template>
           </div>
