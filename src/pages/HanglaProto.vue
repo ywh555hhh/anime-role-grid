@@ -990,7 +990,7 @@ const stateSummary = computed(() => ({
   <div class="h-[100dvh] flex flex-col bg-gray-50 text-gray-900 overflow-hidden select-none">
 
     <!-- ===== PART 1 · 品牌主视图 ===== -->
-    <header class="shrink-0 bg-white border-b border-gray-100 px-3" :class="headerMode === 'full' ? 'pt-5 pb-3' : 'py-2'">
+    <header class="shrink-0 bg-white border-b border-gray-100 px-3" data-block="header" :class="headerMode === 'full' ? 'pt-5 pb-3' : 'py-2'">
       <div v-if="headerMode === 'full'" class="flex flex-col items-center gap-2">
         <img src="/logo.png" alt="我推的格子" class="w-14 h-14 object-contain" />
         <h1 class="font-bold tracking-widest text-2xl" style="font-family: 'Noto Serif SC', serif;">
@@ -1011,7 +1011,7 @@ const stateSummary = computed(() => ({
     </header>
 
     <!-- ===== PART 2 · 预览区 = 操作区（层级行） ===== -->
-    <main class="flex-1 min-h-0 overflow-y-auto p-2 flex flex-col gap-2" style="overscroll-behavior: none;">
+    <main class="flex-1 min-h-0 overflow-y-auto p-2 flex flex-col gap-2" data-block="preview" style="overscroll-behavior: none;">
       <div
         v-for="(tier, ti) in tiers"
         :key="tier.key"
@@ -1096,13 +1096,13 @@ const stateSummary = computed(() => ({
         <div>search: {{ stateSummary.search }}</div>
         <div>cache: {{ stateSummary.cache }}</div>
         <button class="mt-1.5 px-2 py-1 rounded bg-gray-700 text-gray-100" @click="forgetEverything">
-          忘掉全部记忆（清榜 + 清设置 + 清缓存）
+          忘掉全部记忆
         </button>
       </div>
     </main>
 
     <!-- ===== PART 3 · 按钮区（导出是第一大按钮，PRD §3） ===== -->
-    <div class="shrink-0 bg-white border-t border-gray-200 px-2 pt-1.5 pb-1.5 flex flex-col gap-1.5">
+    <div class="shrink-0 bg-white border-t border-gray-200 px-2 pt-1.5 pb-1.5 flex flex-col gap-1.5" data-block="actions">
       <!-- 导出设置：折叠时只占一行，并直接把当前的导出效果写在摘要里 -->
       <button
         class="w-full flex items-center gap-1.5 px-2 py-1.5 rounded-lg bg-gray-50 border border-gray-200 text-left"
@@ -1165,7 +1165,7 @@ const stateSummary = computed(() => ({
     </div>
 
     <!-- ===== PART 4 · 原型提示条 ===== -->
-    <div class="shrink-0 bg-gray-900 px-2 py-1.5">
+    <div class="shrink-0 bg-gray-900 px-2 py-1.5" data-block="tipbar">
       <div class="flex items-center gap-2">
         <p class="text-[10px] text-gray-300 leading-tight flex-1">
           点任意层里的 <span class="text-primary font-bold">虚线 ＋</span> → 弹框搜索/筛选/排序 → 多选 → 「添加」
@@ -1210,7 +1210,7 @@ const stateSummary = computed(() => ({
         style="height: 100vh; height: 100dvh"
       >
         <!-- 顶栏 -->
-        <div class="shrink-0 bg-white px-3 pt-2 flex items-center gap-2">
+        <div class="shrink-0 bg-white px-3 pt-2 flex items-center gap-2" data-block="picker-head">
           <span class="text-sm font-black">加进榜里</span>
           <button class="ml-auto text-gray-400 text-xl leading-none px-1" @click="closeDialog">×</button>
         </div>
@@ -1220,7 +1220,7 @@ const stateSummary = computed(() => ({
           之前要换层必须关掉弹框 → 点另一层的虚线＋ → 再搜一遍，
           同一个词要搜两次才能放进两层 —— 这是「操作逻辑不对」最直观的地方。
         -->
-        <div class="shrink-0 bg-white px-2 py-1.5 flex items-center gap-1.5 overflow-x-auto border-b border-gray-100">
+        <div class="shrink-0 bg-white px-2 py-1.5 flex items-center gap-1.5 overflow-x-auto border-b border-gray-100" data-block="picker-targets">
           <span class="text-[10px] text-gray-400 shrink-0">加到</span>
           <button
             v-for="t in tiers"
@@ -1244,12 +1244,12 @@ const stateSummary = computed(() => ({
         </div>
 
         <!-- 搜索 + 筛选入口（筛选条件收进面板，结果区不再被压掉一半） -->
-        <div class="shrink-0 bg-white px-2 py-2 flex flex-col gap-1.5 border-b border-gray-100">
+        <div class="shrink-0 bg-white px-2 py-2 flex flex-col gap-1.5 border-b border-gray-100" data-block="picker-search">
           <div class="flex gap-1.5">
             <input
               v-model="keyword"
               class="input-std flex-1 py-2"
-              :placeholder="isSubject ? '搜作品名（留空＝直接看榜）' : '搜角色名'"
+              :placeholder="isSubject ? '搜作品名' : '搜角色名'"
               @keyup.enter="runSearch({ force: true })"
             />
             <button class="btn-primary text-xs px-3" @click="runSearch({ force: true })">搜索</button>
@@ -1261,7 +1261,7 @@ const stateSummary = computed(() => ({
               :class="activeFilterCount ? 'border-primary text-primary bg-white' : 'border-gray-200 text-gray-600 bg-gray-50'"
               @click="filterSheetOpen = true"
             ><span class="i-carbon-filter" />筛选<span v-if="activeFilterCount">（{{ activeFilterCount }}）</span></button>
-            <span class="text-[11px] text-gray-400 truncate">{{ activeFilterSummary || '未加筛选' }}</span>
+            <span class="text-[11px] text-gray-400 truncate">{{ activeFilterSummary }}</span>
             <button
               v-if="activeFilterCount"
               class="ml-auto shrink-0 text-[11px] text-gray-400 underline"
@@ -1280,6 +1280,7 @@ const stateSummary = computed(() => ({
         <div
           ref="scrollEl"
           class="flex-1 min-h-0 overflow-y-auto p-2"
+          data-block="picker-results"
           style="-webkit-overflow-scrolling: touch; overscroll-behavior: contain"
           @scroll.passive="onResultsScroll"
         >
@@ -1290,8 +1291,8 @@ const stateSummary = computed(() => ({
             </span>
           </div>
           <div v-if="loading" class="text-center py-10 text-sm text-gray-400">搜索中…</div>
-          <div v-else-if="!results.length" class="text-center py-10 text-sm text-gray-400">
-            <div>没搜到。换个关键词，或清空关键词直接看榜。</div>
+          <div v-else-if="!results.length" class="text-center py-10 text-sm text-gray-400" data-block="picker-empty">
+            <div>没搜到</div>
             <!-- 筛选把结果滤空时，直接给出路，而不是只告诉用户「没搜到」 -->
             <button v-if="activeFilterCount" class="mt-2 text-primary text-xs underline" @click="clearFilters">
               清空筛选
@@ -1345,7 +1346,7 @@ const stateSummary = computed(() => ({
           class="absolute inset-0 z-[60] flex flex-col justify-end bg-black/40"
           @click="filterSheetOpen = false"
         >
-          <div class="bg-white rounded-t-2xl max-h-[78%] flex flex-col" @click.stop>
+          <div class="bg-white rounded-t-2xl max-h-[78%] flex flex-col" data-block="filter-sheet" @click.stop>
             <div class="shrink-0 px-3 py-2 border-b border-gray-100 flex items-center">
               <span class="text-sm font-bold">筛选</span>
               <button class="ml-auto text-gray-400 text-xl leading-none px-1" @click="filterSheetOpen = false">×</button>
@@ -1441,7 +1442,7 @@ const stateSummary = computed(() => ({
         </div>
 
         <!-- 底部：已选 N + 添加 -->
-        <div class="shrink-0 bg-white border-t-2 border-primary/30 px-3 py-2 flex items-center gap-2">
+        <div class="shrink-0 bg-white border-t-2 border-primary/30 px-3 py-2 flex items-center gap-2" data-block="picker-footer">
           <span class="text-xs text-gray-500">
             已选 <b class="text-primary text-base">{{ selectedItems.length }}</b> 个
           </span>
