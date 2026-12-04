@@ -79,11 +79,12 @@
       "customTitle": "My 2024 List",
       "items": [
         { "label": "Best Boy", "character": { "id": 123, "name": "Himmel", "image": "..." } }
-      ],
-      "deviceType": "mobile",
-      "referer": "qrcode"
+      ]
     }
     ```
+*   **流量来源**：服务端只记录请求头 `Referer` 的主机名（如 `tieba.baidu.com`），
+    路径、查询串与 URL 内的凭据一律不落库；`user_hash` 由 `CF-Connecting-IP` 加盐、
+    按 `save` 用途派生（与建模板的 `author_ip_hash` 不可互查）。非 http(s) 来源直接丢弃。
 *   **Response**:
     ```json
     {

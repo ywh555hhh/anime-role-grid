@@ -32,9 +32,11 @@
 当用户点击“生成图片”或“保存”时，记录一次提交。
 
 *   **`id`** (TEXT PK): UUID v4。
-*   **`user_hash`** (TEXT): 用户指纹。用于区分 UV (独立访客) 和 PV。
+*   **`user_hash`** (TEXT): 用户指纹。用于区分 UV (独立访客) 和 PV。按 `save` 用途加前缀派生，
+    与 `custom_templates.author_ip_hash`（`ugc` 用途）不可互查。
 *   **`template_id`** (TEXT): 关联的模版 ID。可以是官方模版 ID (e.g. `2025_general`) 也可以是 UGC 模版 ID。
-*   **`device_type`** / **`referer`**: 简单的埋点字段，分析流量来源。
+*   **`device_type`** / **`referer`**: 简单的埋点字段，分析流量来源。`referer` 只存来源主机名
+    （如 `tieba.baidu.com`），不含路径 / 查询串；非法来源写 NULL。
 
 ### 2.3 `save_items` (存档明细表 - 用于分析)
 

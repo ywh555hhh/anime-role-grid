@@ -1,10 +1,14 @@
 import { z } from 'zod';
 import { readBodyWithLimit } from '../../_lib/request-body';
 import { serverError } from '../../_lib/api-error';
+import { hashIpForPurpose } from '../../_lib/privacy';
 
 interface Env {
     DB: D1Database;
-    /** 隐私盐：与 functions/api/save.ts 共用，绝不能在代码里硬编码 */
+    /**
+     * 隐私盐：与 functions/api/save.ts 共用同一个环境变量，绝不能在代码里硬编码。
+     * 哈希时按用途（save / ugc）加前缀派生，两张表的哈希互不可比。
+     */
     PRIVACY_SALT?: string;
 }
 
@@ -201,8 +205,8 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         if (!SALT) {
             return jsonResponse(500, { error: 'PRIVACY_SALT is not configured' });
         }
-        const hashBuffer = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(ip + SALT));
-        const authorHash = Array.from(new Uint8Array(hashBuffer)).map(b => b.toString(16).padStart(2, '0')).join('');
+        // 用途前缀 `ugc`：与 saves.user_hash 不可互查，避免从模板作者反查到其存档（反之亦然）
+        const authorHash = await hashIpForPurpose(ip, SALT, 'ugc');
 
         const title = clampText(body.title, MAX_TITLE_LENGTH);
         const config = normalizeConfig(body.config);

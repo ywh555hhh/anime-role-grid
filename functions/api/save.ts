@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { TEMPLATES } from '../../src/logic/templates';
 import { readBodyWithLimit } from '../_lib/request-body';
 import { serverError } from '../_lib/api-error';
+import { extractRefererHost, hashIpForPurpose } from '../_lib/privacy';
 
 interface Env {
     DB: D1Database;
@@ -208,18 +209,16 @@ function getDeviceType(userAgent: string | null): string {
 }
 
 /**
- * Generate privacy-preserving hash from IP
- * Uses SHA-256 with a static salt
+ * IP 哈希：盐来自环境变量，并按用途（save）派生。
+ *
+ * 与建模板（ugc）共用同一个 PRIVACY_SALT，但摘要输入带用途前缀，
+ * 两处哈希不能互相验证（见 functions/_lib/privacy.ts）。
  */
-async function generateUserHash(ip: string, env: any): Promise<string> {
+async function generateUserHash(ip: string, env: Env): Promise<string> {
     if (!env || !env.PRIVACY_SALT) {
         throw new Error('FATAL: PRIVACY_SALT is not configured. refusing to save data.');
     }
-    const SALT = env.PRIVACY_SALT;
-    const msgBuffer = new TextEncoder().encode(ip + SALT);
-    const hashBuffer = await crypto.subtle.digest('SHA-256', msgBuffer);
-    const hashArray = Array.from(new Uint8Array(hashBuffer));
-    return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
+    return hashIpForPurpose(ip, env.PRIVACY_SALT, 'save');
 }
 
 export const onRequestPost: PagesFunction<Env> = async (context) => {
@@ -260,7 +259,9 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         // 1. Collect Metadata
         const ip = request.headers.get('CF-Connecting-IP') || '0.0.0.0';
         const userAgent = request.headers.get('User-Agent');
-        const referer = request.headers.get('Referer');
+        // Referer 只留主机名：完整值带路径/查询串，和 user_hash 同行就成了可关联记录。
+        // 非法/非 http(s)/带凭据的来源一律丢弃（null），不进 D1。
+        const refererHost = extractRefererHost(request.headers.get('Referer'));
 
         // 2. 限流：放在格式校验之后、任何 D1 访问之前
         if (!takeSaveQuota(ip, Date.now())) {
@@ -322,7 +323,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
                 customTitle ? clampText(customTitle, MAX_TITLE_LENGTH) : null,
                 userHash,
                 deviceType,
-                referer || null,
+                refererHost,
                 idempotencyKey
             )
         );
