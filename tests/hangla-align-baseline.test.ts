@@ -159,7 +159,9 @@ describe('/hangla 对齐与基线：一条左边缘轴 / 符号居中 / 行内�
 
         for (const el of bars) {
             const cls = classesOf(el)
-            for (const required of ['w-4', 'h-4', 'flex', 'items-center', 'justify-center']) {
+            // 尺寸由「移动端密度」那一轮从 16×16 提到 40×40（手指够不着 16px 的键）；
+            // 这里断言的口径不变：三个键同一尺寸、字形居中、与色板同一条中心轴。
+            for (const required of ['w-10', 'h-10', 'flex', 'items-center', 'justify-center']) {
                 expect(cls, `${el.getAttribute('aria-label')} 缺少 ${required}`).toContain(required)
             }
         }
