@@ -1141,7 +1141,7 @@ const stateSummary = computed(() => ({
         <input
           v-model="boardAuthor"
           class="w-full px-3 py-2 min-h-10 rounded-md border border-gray-300 bg-white text-xs text-black outline-none focus:border-primary focus:ring-2 focus:ring-primary/50 transition-colors"
-          placeholder="排表人（留空则不显示）"
+          placeholder="排表人"
           type="text"
         />
         <div class="flex items-center gap-2">
