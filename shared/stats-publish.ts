@@ -19,6 +19,26 @@
  * 避免「改完代码但旧快照还在服务」的窗口。
  */
 
+/**
+ * 「有效贡献者」的 SQL 谓词（表别名固定为 `s` = saves）。
+ *
+ * 为什么需要它：`/api/save` 明确接受 `items: []` 的空存档（用户可能只是打开
+ * 模板点了一下保存），而贡献者数原本是 `COUNT(DISTINCT user_hash) FROM saves`——
+ * 空存档也算一个人。于是 1 个真实投票者 + 2 个空存档就能凑满 k=3，
+ * 把那个人的精确选择公开发布。这里要求该存档至少有一条能上榜的
+ * （`bangumi_id > 0`）条目：空存档、纯文本条目（没有 Bangumi id）都不算贡献者。
+ *
+ * 换用途前缀（`oshigrid:ip:save`）之前写入的旧 user_hash 仍然按普通哈希计入：
+ * 这里只需要它的去重性，新旧前缀都能做到，也没必要在 SQL 里区分。
+ *
+ * 读取端（`functions/api/stats`）与写入端（`workers/snapshot-refresh`）必须用
+ * 同一条谓词，否则快照里会存下读取端认为该抑制的精确票数。
+ */
+export const STATS_CONTRIBUTOR_PREDICATE = `EXISTS (
+        SELECT 1 FROM save_items i
+        WHERE i.save_id = s.id AND i.bangumi_id IS NOT NULL AND i.bangumi_id > 0
+    )`;
+
 /** 发布门槛：独立贡献者少于这个数就抑制整个模板的统计（k-匿名，k=3） */
 export const STATS_MIN_CONTRIBUTORS = 3;
 

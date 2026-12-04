@@ -96,7 +96,7 @@ function makeEnv(options: DbOptions = {}): { env: { DB: unknown }; calls: DbCall
                         async first() {
                             if (sql.includes('statistics_cache')) return options.snapshot ?? null
                             // updateStats 先数独立贡献者（发布门槛：低于阈值就抑制，不跑聚合）
-                            if (/COUNT\(DISTINCT user_hash\)/i.test(sql)) {
+                            if (/COUNT\(DISTINCT\s+(?:\w+\.)?user_hash\)/i.test(sql)) {
                                 return { contributors: options.contributors ?? 5 }
                             }
                             if (sql.includes('custom_templates')) {

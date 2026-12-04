@@ -36,6 +36,7 @@
  */
 
 import {
+    STATS_CONTRIBUTOR_PREDICATE,
     encodeStatsSnapshot,
     shouldSuppressStats,
     suppressedStats,
@@ -286,11 +287,14 @@ async function refreshStats(
 ): Promise<{ templates: number }> {
     const { results: templates } = await db
         .prepare(
-            `SELECT template_id,
+            // 贡献者只算「至少有一条 bangumi_id > 0 条目」的存档：
+            // 空存档（/api/save 接受 items: []）不能把抑制门槛凑满。
+            // 谓词与 functions/api/stats 共用 shared/stats-publish.ts 的同一条。
+            `SELECT s.template_id,
                     COUNT(*) AS saves,
-                    COUNT(DISTINCT user_hash) AS contributors
-             FROM saves
-             GROUP BY template_id
+                    COUNT(DISTINCT CASE WHEN ${STATS_CONTRIBUTOR_PREDICATE} THEN s.user_hash END) AS contributors
+             FROM saves s
+             GROUP BY s.template_id
              ORDER BY saves DESC
              LIMIT ?`,
         )

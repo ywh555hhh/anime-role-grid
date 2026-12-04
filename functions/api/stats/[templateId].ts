@@ -1,4 +1,5 @@
 import {
+    STATS_CONTRIBUTOR_PREDICATE,
     STATS_SNAPSHOT_VERSION,
     decodeStatsSnapshot,
     encodeStatsSnapshot,
@@ -268,14 +269,22 @@ interface StatsCandidate {
 type StatsBySlot = Record<string, StatsCandidate[]>
 
 /**
- * 数一数这个模板有多少个独立贡献者（按 user_hash 去重）。
+ * 数一数这个模板有多少个**有效**贡献者（按 user_hash 去重）。
+ *
+ * 只有「至少有一条 bangumi_id > 0 的条目」的存档才算贡献者：
+ * `/api/save` 接受空存档，空存档也算人的话，k=3 的抑制门槛就能被
+ * 1 个真实投票 + 2 个空存档凭空凑满（谓词见 shared/stats-publish.ts）。
+ * 与快照 Worker 用同一条谓词，两条路径的发布口径一致。
  *
  * 走 idx_saves_template，读取量只与该模板的 saves 数有关。
  * 读快照的请求不会走到这里：只有 ROW miss / 旧格式 / 重算时才查。
  */
 async function countContributors(env: Env, templateId: string): Promise<number> {
     const row = await env.DB.prepare(
-        'SELECT COUNT(DISTINCT user_hash) AS contributors FROM saves WHERE template_id = ?',
+        `SELECT COUNT(DISTINCT s.user_hash) AS contributors
+         FROM saves s
+         WHERE s.template_id = ?
+           AND ${STATS_CONTRIBUTOR_PREDICATE}`,
     )
         .bind(templateId)
         .first<{ contributors: number }>()

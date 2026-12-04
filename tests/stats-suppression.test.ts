@@ -104,7 +104,7 @@ function makeEnv(options: DbOptions = {}): { env: { DB: unknown }; calls: DbCall
                     return {
                         async first() {
                             if (sql.includes('statistics_cache')) return options.snapshot ?? null
-                            if (/COUNT\(DISTINCT user_hash\)/i.test(sql)) {
+                            if (/COUNT\(DISTINCT\s+(?:\w+\.)?user_hash\)/i.test(sql)) {
                                 return { contributors: options.contributors ?? 1 }
                             }
                             if (sql.includes('custom_templates')) {
@@ -177,8 +177,9 @@ describe('/api/stats 低票数抑制', () => {
             minContributors: STATS_MIN_CONTRIBUTORS,
         })
 
-        // 没有进入 save_items 聚合（连角色名都没读）
-        expect(calls.some((c) => c.sql.includes('save_items'))).toBe(false)
+        // 没有进入聚合（连角色名都没读）：贡献者查询只走 EXISTS 子查询
+        expect(calls.some((c) => /GROUP BY/i.test(c.sql))).toBe(false)
+        expect(calls.some((c) => c.sql.includes('character_name'))).toBe(false)
 
         // 快照里也不能留下精确票数
         const insert = writes(calls)[0]
