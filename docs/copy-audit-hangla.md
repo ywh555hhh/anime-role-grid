@@ -722,3 +722,104 @@ picker-results / picker-footer **九块全是 8px**，一屏只有一条竖向�
   但 ≥40px 可点面积的逐控件核对仍留下一条（本轮新增的 16×16 三件套偏小，属那条的范围）。
 - 层级编辑里的 `<input type="color">` 仍无可读名称（第 5 轮遗留，属「控件状态一致」轮）。
 - 待拍板①②③ 三条未变（见第 7 轮）。
+
+---
+
+# 第 10 轮 · 控件状态一致（B 阶段第 3 条）
+
+对应 backlog `控件状态一致`。和上两轮一样属于 B（美化）：**一个字没删、没改写**。
+页面文案单元仍是 **55**，R1–R7 命中全部为 0，所以下面这张审计表是空的 —— 本轮动的
+只有 `class` / `:class` / `:disabled`，以及 `uno.config.ts` 里的 4 个快捷键。
+
+## 本轮审计表（`文件:行 | 原文 | 命中规则 | 处理 | 理由`）
+
+| 文件:行 | 原文 | 命中规则 | 处理 | 理由 |
+|---|---|---|---|---|
+| — | — | — | — | 无文案改动（0 行） |
+
+**计数**：删 **0 处**、改写 **0 处**；R1–R7 分布全为 0；保留项无新增
+（上一轮登记的 11 条限额/单位/不可逆警告全部原样在页面上，未触碰）。
+
+## 本轮立的状态规则
+
+1. **一套 token 管两种控件**：`btn` 家族与 `hg-ctl` 共用
+   `focus:ring-2 focus:ring-primary/50`（聚焦 2px 粉环）+
+   `disabled:opacity-50 disabled:cursor-not-allowed`（禁用半透明 + 禁用光标）。
+   区别只有「形状」：`btn` 自带胶囊圆角与内边距，`hg-ctl` 什么都不带，
+   形状仍由各控件的 `w-* / h-* / rounded-* / px-*` 决定 —— 所以这一轮**没有统一任何圆角**。
+2. **悬停只往深一档走**：关 `bg-gray-100 → hover:bg-gray-200`、开 `bg-primary → hover:bg-primary-hover`、
+   深色组 `bg-gray-800 → hover:bg-gray-700`、描边 `border-gray-300 → hover:border-gray-400`。
+   没有引入任何新色相，全部取自 `uno.config.ts` 里已有的灰阶与主色。
+3. **禁用态只有一种写法**：一律 `:disabled` + token，禁止再手写 `opacity-40`
+   （`opacity-40` 在页面源码里已清零，用例 B 会拦住回退）。
+4. **聚焦环必须可见**：`outline-none` 之后必须跟上 `focus:ring-2`；
+   唯一例外是层名输入框 —— 它压在主色块上，粉环在粉底上不可见，
+   改用既有白色语言 `focus:ring-white/70`（白色已在用：`bg-white/25`）。
+
+## 四态清单（默认 / 悬停 / 聚焦 / 禁用）
+
+| 控件族 | 默认 | 悬停 | 聚焦 | 禁用 |
+|---|---|---|---|---|
+| 主操作按钮（导出图片 / 搜索 / 添加到「层」/ 完成 / 下载） | `btn-primary` | `bg-primary-hover` + `shadow-lg`（既有） | `ring-2 ring-primary/50` | `opacity-50` + `cursor-not-allowed`（`导出` 用 `:disabled="exporting"`） |
+| 次级按钮（层级编辑 / 撤销 / 重做 / 重置 / 看状态 / 清空全部） | `btn-outline-gray` | `bg-gray-50` + `text-gray-800` | 同上 | 同上（撤销/重做改为真 `disabled`） |
+| 胶囊开关 关（类型 tab / 排序 / 年份 / 名次 / 平台） | `bg-gray-100 text-gray-600` | `hover:bg-gray-200` | `hg-ctl` 粉环 | `hg-ctl` |
+| 胶囊开关 开（浅色组：类型 tab） | `bg-primary text-white` | `hover:bg-primary-hover` | 同上 | 同上 |
+| 胶囊开关 开（深色组：排序/年份/名次/平台） | `bg-gray-800 text-white` | `hover:bg-gray-700` | 同上 | 同上 |
+| 胶囊开关 开（目标层：底色是行内色值） | 行内 `backgroundColor` | `hover:opacity-90`（底色不可改，只能降一档透明度） | 同上 | 同上 |
+| 描边开关（导出设置两个：显示名字 / 二维码） | 白底 + 灰描边 | 关 `bg-gray-50`、开 `bg-primary-light` | 同上 | 同上 |
+| 符号键（▲ ▼ ✕ 删除层级 / ✕ 移除物品 / × 关闭） | `bg-gray-100` / `bg-red-50` / 透明 | `hover:bg-gray-200` / `hover:bg-red-100` / `hover:text-gray-600` | 同上 | `:disabled` → 上面两条 token（首层 ▲、末层 ▼） |
+| 文本键（清空 / 清空筛选 / 加载失败重试 / 加载更多 / 提示条撤销 / 覆盖层关闭 / 头部切换） | 文字 + 下划线或纯文字 | `hover:text-*-600~700` / `hover:bg-white/20` | 同上 | 加载更多 `:disabled="loadingMore"` |
+| 输入框（搜作品名 / 榜单标题 / 排表人） | 灰描边 | —（输入框无悬停态，与全局一致） | `focus:border-primary` + `focus:ring-2 ring-primary/50` | — |
+| 输入框（层名，压在色块上） | `bg-white/25` | — | `focus:ring-2 ring-white/70` | — |
+| 可拖拽项（层内封面） | `border-gray-200`，`cursor-grab` | `group-hover:border-gray-400` | —（拖动中 `active:cursor-grabbing`） | — |
+
+## 对照表：改前 / 改后（哪个容器、从多少到多少、影响哪些控件）
+
+| 位置 | 改前 | 改后 | 影响的控件 |
+|---|---|---|---|
+| `uno.config.ts` shortcuts | 只有 `btn` 家族带状态 | 新增 `hg-ctl` / `hg-chip-off` / `hg-chip-on` / `hg-chip-dark-on` 四个状态快捷键（无形状、无字号） | 原型里所有不走 `btn` 的控件 |
+| 胶囊开关 5 处静态 class + 6 处 `:class` | 两态底色写死，无悬停、无聚焦 | `hg-ctl` + `hg-chip-*` | 类型 tab、目标层胶囊、筛选入口、排序/年份/名次/平台 |
+| 撤销 / 重做 | 空栈时 `opacity-40`，**仍可点** | `:disabled` → `opacity-50` + 禁用光标 + 不可点 | 工具栏两个按钮（行为不变：`undo()/redo()` 本来就有空栈 return） |
+| 添加到「层」 | `:disabled` + 手写 `opacity-40` 两套叠加 | 只留 `:disabled`（`opacity-50`） | 弹框底部提交键 |
+| ▲ / ▼ | 无禁用表达（点到边界静默无反应） | 首层 ▲、末层 ▼ `:disabled` | 层级编辑控制列 |
+| 层内封面容器 | `shrink-0 relative` | 加 `group cursor-grab active:cursor-grabbing`；封面加 `group-hover:border-gray-400` | 每个层级里的物品卡（拖动提示 + 悬停一档） |
+| 3 个输入框 | `outline-none focus:border-primary`（只有 1px 描边变色） | 追加 `focus:ring-2 focus:ring-primary/50` | 搜作品名 / 榜单标题 / 排表人 |
+| 层名输入框 | `outline-none`，聚焦时什么都没有 | 追加 `focus:ring-2 focus:ring-white/70` | 编辑模式下色块里的层名 |
+| `<input type="color">` | 无可读名称 | 补 `aria-label="层级颜色"`（第 5 轮遗留项） | 层级编辑取色器 |
+
+**间距 / 对齐 / 结构**：一个 `gap-* / p*-* / m*-*` 都没动；元素顺序、`data-block`、DOM 层级未变。
+唯一的结构层面变化是层内封面的 `<div>` 从单行写成多行（属性没变），diff 里看得到但语义相同。
+
+## 不越界的证据
+
+- **色板**：diff 新增行里 `#[0-9a-f]{3,8}` 字面量 **0 个**；新增的只有 `hover:` / `group-hover:` /
+  `focus:` 变体，取的都是 `uno.config.ts` 已有的灰阶、`primary-hover`、`primary-light`、`white`、`red`、`amber`。
+- **字号阶梯**：`text-[9px] / text-[10px] / text-[11px] / text-xs / text-xl` 的出现次数与改动前逐字相同
+  （diff 里这些类只随行一起重排，没有一个改了档位）。
+- **圆角 / 阴影**：`rounded-*`、`shadow-*` 分布未变；`hg-ctl` 刻意不含任何圆角与阴影。
+  聚焦环用的是 `ring-*`（`btn` 本来就这么做），不是新增阴影层。
+- **布局结构**：元素顺序、信息架构、间距节奏全部沿用上一轮。
+
+## 验证
+
+1. `npm run build` 绿（vue-tsc + vite build，11.7s）。
+2. `npx vitest run` 绿：**35 文件 / 215 用例**（本轮 +1 文件 / +4 例；原有 211 例全绿）。
+   新增 `tests/hangla-control-states.test.ts`：
+   - **A** 定义层：`hg-ctl` 展开后含 `focus:ring-2` / `focus:ring-primary/50` / `disabled:opacity-50` /
+     `disabled:cursor-not-allowed`，且与 `btn` **逐条相同**；`hg-chip-*` 三态各自有悬停。
+   - **B** 源码层：模板里 20+ 个 `<button>` 逐个解析（含 `:class` 三元里的每个分支），
+     必须都能解析出 `hover:` 与 `focus:ring-*`；`opacity-40` 在源码里必须为 0；5 个 `<input>` 必须有可见聚焦变化。
+   - **C** 渲染层：挂载后把挑错器 + 筛选面板展开，逐个 DOM 按钮复查同一件事；
+     撤销/重做空栈时是真 `disabled`，「添加到「夯」」随选中/取消选中在 disabled ↔ 可点之间切换。
+   - **D** 边界态：首层 ▲、末层 ▼ `disabled`，中层 ▲▼ 可点；取色器有 `aria-label="层级颜色"`。
+   - **反向验证（改坏 → 红）**：① 把一个胶囊的 `hg-ctl` 去掉 → B、C 同时红；
+     ② 从 `hg-ctl` 定义里摘掉 `focus:ring-2 focus:ring-primary/50` → A、B、C 三例红；改回即绿。
+3. 视觉影响：见上面「对照表：改前 / 改后」与「四态清单」，逐控件写明从什么到什么。
+
+## 未动、留给后续轮次
+
+- 「移动端密度 390px」——本轮把 ▲▼ 加了禁用态但**没改**尺寸（仍 16×16，<40px 可点面积），
+  那条要的是逐控件可点面积核对，不在本轮范围。
+- 待拍板①②③ 三条未变（见第 7 轮）。
+- `btn` 家族用的是 `focus:`（鼠标点也出环），新控件同样是 `focus:` 而不是 `focus-visible:` ——
+  这是为了与全站既有表现一致；要不要全站改成 `focus-visible:` 是另一个决定，本轮不猜。
