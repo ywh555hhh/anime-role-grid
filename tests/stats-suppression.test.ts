@@ -1,0 +1,324 @@
+// @vitest-environment node
+/**
+ * `/api/stats/<templateId>` 的低票数抑制（隐私）
+ *
+ * 背景（backlog `stats/[templateId].ts:218`）：响应里的 `count` 是
+ * `COUNT(DISTINCT user_hash)`。模板只有一两个参与者时，精确票数等于把某个人的
+ * 具体选择直接读出来；快照 Worker 也把同样的数字写进 statistics_cache，
+ * 从 ROW 路径照样能读到。
+ *
+ * 这个文件守住：
+ *   1. 单参与者模板 → `{suppressed: true, minContributors: 3}`，不跑聚合、
+ *      快照里也只有抑制标记（验收项）
+ *   2. 贡献者达到阈值 → 正常返回候选与票数（抑制不是「一律隐藏」）
+ *   3. 已经是抑制快照的模板：ROW 直接返回，不再查贡献者、不写库
+ *   4. 升级前写下的裸对象快照（可能含精确票数）不再被端出去，改为重算并抑制
+ *   5. 边缘缓存键带快照版本：旧缓存条目不会被当成本次响应
+ *   6. 读取端与快照 Worker 共用 shared/stats-publish 的阈值与编解码
+ */
+import { beforeEach, describe, expect, it } from 'vitest'
+import { onRequestGet as statsHandler } from '../functions/api/stats/[templateId]'
+import {
+    STATS_MIN_CONTRIBUTORS,
+    STATS_SNAPSHOT_VERSION,
+    decodeStatsSnapshot,
+    encodeStatsSnapshot,
+    shouldSuppressStats,
+    suppressedStats,
+    type StatsSlots,
+} from '../shared/stats-publish'
+
+// ---------------------------------------------------------------- 桩
+
+interface DbCall {
+    sql: string
+    binds: unknown[]
+}
+
+interface StoredEntry {
+    body: string
+    status: number
+    headers: Record<string, string>
+}
+
+class FakeCache {
+    store = new Map<string, StoredEntry>()
+
+    async match(req: Request): Promise<Response | undefined> {
+        const hit = this.store.get(req.url)
+        if (!hit) return undefined
+        return new Response(hit.body, { status: hit.status, headers: hit.headers })
+    }
+
+    async put(req: Request, res: Response): Promise<void> {
+        this.store.set(req.url, {
+            body: await res.text(),
+            status: res.status,
+            headers: Object.fromEntries(res.headers),
+        })
+    }
+}
+
+const cache = new FakeCache()
+;(globalThis as unknown as { caches: unknown }).caches = { default: cache }
+
+const pending: Promise<unknown>[] = []
+const ctx = {
+    waitUntil: (p: Promise<unknown>) => {
+        pending.push(p)
+    },
+}
+const flush = async () => {
+    await Promise.all(pending)
+    pending.length = 0
+}
+
+interface StatsRow {
+    slot_label: string
+    character_name: string
+    bangumi_id: number | null
+    img_url: string | null
+    vote_count: number
+}
+
+interface DbOptions {
+    /** statistics_cache 里已有的快照（null = 没有） */
+    snapshot?: { data: string; updated_at: number } | null
+    /** 模板是否存在（custom_templates / saves 任一命中） */
+    exists?: boolean
+    /** 该模板的独立贡献者数；默认 1（单参与者，最小泄露场景） */
+    contributors?: number
+    /** 重算聚合返回的行 */
+    rows?: StatsRow[]
+}
+
+function makeEnv(options: DbOptions = {}): { env: { DB: unknown }; calls: DbCall[] } {
+    const calls: DbCall[] = []
+
+    const DB = {
+        prepare(sql: string) {
+            return {
+                bind(...binds: unknown[]) {
+                    const call = { sql, binds }
+                    calls.push(call)
+                    return {
+                        async first() {
+                            if (sql.includes('statistics_cache')) return options.snapshot ?? null
+                            if (/COUNT\(DISTINCT user_hash\)/i.test(sql)) {
+                                return { contributors: options.contributors ?? 1 }
+                            }
+                            if (sql.includes('custom_templates')) {
+                                return options.exists ? { found: 1 } : null
+                            }
+                            throw new Error(`unexpected first(): ${sql}`)
+                        },
+                        async all() {
+                            if (sql.includes('save_items')) {
+                                // 与真实 SQL 的发布规则一致：没有 bangumi_id 的条目不上榜
+                                return {
+                                    results: (options.rows ?? []).filter(
+                                        (row) =>
+                                            typeof row.bangumi_id === 'number' &&
+                                            row.bangumi_id > 0,
+                                    ),
+                                }
+                            }
+                            throw new Error(`unexpected all(): ${sql}`)
+                        },
+                        async run() {
+                            return { success: true }
+                        },
+                    }
+                },
+            }
+        },
+    }
+
+    return { env: { DB }, calls }
+}
+
+function makeContext(env: { DB: unknown }, templateId = 'classic'): unknown {
+    return {
+        ...ctx,
+        env,
+        request: new Request(`https://oshigrid.me/api/stats/${templateId}?period=all`),
+        params: { templateId },
+    }
+}
+
+const request = (env: { DB: unknown }) =>
+    statsHandler(makeContext(env) as never)
+
+const snapshotOf = (payload: unknown, updatedAt = Math.floor(Date.now() / 1000)) => ({
+    data: JSON.stringify(payload),
+    updated_at: updatedAt,
+})
+
+const writes = (calls: DbCall[]) =>
+    calls.filter((c) => /INSERT OR REPLACE INTO statistics_cache/i.test(c.sql))
+
+beforeEach(async () => {
+    await flush()
+    cache.store.clear()
+})
+
+// ---------------------------------------------------------------- 用例
+
+describe('/api/stats 低票数抑制', () => {
+    it('单参与者模板 → suppressed: true，且不跑聚合、快照里只有抑制标记', async () => {
+        const { env, calls } = makeEnv({ exists: true, contributors: 1 })
+
+        const res = await request(env)
+
+        expect(res.status).toBe(200)
+        expect(res.headers.get('X-Stats-Source')).toBe('COMPUTED')
+        expect(await res.json()).toEqual({
+            suppressed: true,
+            minContributors: STATS_MIN_CONTRIBUTORS,
+        })
+
+        // 没有进入 save_items 聚合（连角色名都没读）
+        expect(calls.some((c) => c.sql.includes('save_items'))).toBe(false)
+
+        // 快照里也不能留下精确票数
+        const insert = writes(calls)[0]
+        expect(insert).toBeDefined()
+        const stored = JSON.parse(String(insert.binds[2])) as Record<string, unknown>
+        expect(stored).toEqual({
+            v: STATS_SNAPSHOT_VERSION,
+            suppressed: true,
+            minContributors: STATS_MIN_CONTRIBUTORS,
+        })
+        expect(insert.binds[2]).not.toContain('角色')
+        expect(insert.binds[2]).not.toContain('"count"')
+    })
+
+    it('贡献者恰好达到阈值 → 正常发布候选与票数（不是一律隐藏）', async () => {
+        const { env, calls } = makeEnv({
+            exists: true,
+            contributors: STATS_MIN_CONTRIBUTORS,
+            rows: [
+                {
+                    slot_label: '本命',
+                    character_name: '角色 A',
+                    bangumi_id: 42,
+                    img_url: null,
+                    vote_count: STATS_MIN_CONTRIBUTORS,
+                },
+            ],
+        })
+
+        const res = await request(env)
+        expect(res.status).toBe(200)
+
+        expect(await res.json()).toEqual({
+            本命: [{ name: '角色 A', id: 42, image: null, count: STATS_MIN_CONTRIBUTORS }],
+        })
+
+        // 写回的是 v2 slots 快照
+        const stored = JSON.parse(String(writes(calls)[0].binds[2])) as Record<string, unknown>
+        expect(stored.v).toBe(STATS_SNAPSHOT_VERSION)
+        expect(stored.suppressed).toBeUndefined()
+        expect(stored.slots).toEqual({
+            本命: [{ name: '角色 A', id: 42, image: null, count: STATS_MIN_CONTRIBUTORS }],
+        })
+    })
+
+    it('已经是抑制快照 → ROW 直接返回，不查贡献者、不写库', async () => {
+        const { env, calls } = makeEnv({
+            snapshot: snapshotOf(encodeStatsSnapshot(suppressedStats())),
+            exists: true,
+            contributors: 99,
+        })
+
+        const res = await request(env)
+
+        expect(res.status).toBe(200)
+        expect(res.headers.get('X-Stats-Source')).toBe('ROW')
+        expect(await res.json()).toEqual({
+            suppressed: true,
+            minContributors: STATS_MIN_CONTRIBUTORS,
+        })
+
+        // 只读了一行快照：没有贡献者查询、没有聚合、没有写入
+        expect(calls).toHaveLength(1)
+        expect(calls[0].sql).toContain('statistics_cache')
+        expect(writes(calls)).toHaveLength(0)
+    })
+
+    it('升级前的裸对象快照（含精确票数）不再端出去，改为重算并抑制', async () => {
+        const { env, calls } = makeEnv({
+            // 旧格式：没有 v2 包装，里面的 count 就是单参与者的真实选择
+            snapshot: snapshotOf({ 本命: [{ name: '不该被看到的角色', id: 7, image: null, count: 1 }] }),
+            exists: true,
+            contributors: 1,
+        })
+
+        const res = await request(env)
+        const body = await res.text()
+
+        expect(res.status).toBe(200)
+        expect(res.headers.get('X-Stats-Source')).toBe('COMPUTED')
+        expect(body).not.toContain('不该被看到的角色')
+        expect(JSON.parse(body)).toEqual({
+            suppressed: true,
+            minContributors: STATS_MIN_CONTRIBUTORS,
+        })
+
+        // 旧快照被覆盖成 v2 抑制快照
+        const stored = JSON.parse(String(writes(calls)[0].binds[2])) as Record<string, unknown>
+        expect(stored.suppressed).toBe(true)
+    })
+
+    it('边缘缓存键带版本：旧键里的泄露数据不会被当成本次响应', async () => {
+        // 旧版缓存键（没有 /v2）里躺着一份升级前的响应
+        cache.store.set('https://stats-cache.internal/classic/all', {
+            body: JSON.stringify({ 本命: [{ name: '缓存里的旧角色', id: 7, count: 1 }] }),
+            status: 200,
+            headers: {
+                'Content-Type': 'application/json',
+                'x-snapshot-fetched-at': String(Math.floor(Date.now() / 1000)),
+            },
+        })
+
+        const { env } = makeEnv({ exists: true, contributors: 1 })
+        const res = await request(env)
+        const body = await res.text()
+
+        expect(res.status).toBe(200)
+        // 没有命中旧缓存，而是走了自己的取数路径
+        expect(res.headers.get('X-Stats-Cache')).toBe('MISS')
+        expect(body).not.toContain('缓存里的旧角色')
+        expect(JSON.parse(body)).toEqual({
+            suppressed: true,
+            minContributors: STATS_MIN_CONTRIBUTORS,
+        })
+    })
+})
+
+describe('shared/stats-publish 发布规则', () => {
+    it('阈值边界：2 人抑制、3 人发布；NaN 也按抑制处理（fail closed）', () => {
+        expect(shouldSuppressStats(0)).toBe(true)
+        expect(shouldSuppressStats(1)).toBe(true)
+        expect(shouldSuppressStats(STATS_MIN_CONTRIBUTORS - 1)).toBe(true)
+        expect(shouldSuppressStats(STATS_MIN_CONTRIBUTORS)).toBe(false)
+        expect(shouldSuppressStats(Number.NaN)).toBe(true)
+    })
+
+    it('编码/解码：抑制与 slots 都能往返，旧格式返回 null', () => {
+        const slots: StatsSlots = {
+            本命: [{ name: '角色 A', id: 42, image: null, count: 3 }],
+        }
+
+        expect(decodeStatsSnapshot(JSON.parse(JSON.stringify(encodeStatsSnapshot(slots))))).toEqual(slots)
+        expect(
+            decodeStatsSnapshot(JSON.parse(JSON.stringify(encodeStatsSnapshot(suppressedStats())))),
+        ).toEqual({ suppressed: true, minContributors: STATS_MIN_CONTRIBUTORS })
+
+        // 升级前的裸对象：必须当作 miss
+        expect(decodeStatsSnapshot({ 本命: [{ name: 'X', id: 1, count: 1 }] })).toBeNull()
+        // 损坏 / 结构不对
+        expect(decodeStatsSnapshot(null)).toBeNull()
+        expect(decodeStatsSnapshot({ v: STATS_SNAPSHOT_VERSION, slots: [] })).toBeNull()
+    })
+})

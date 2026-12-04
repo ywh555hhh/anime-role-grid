@@ -25,6 +25,7 @@
  * 3. **投票统计按模板分组**：每个模板一次查询，结果按格子取前 50。
  *    每个 item 只会被它所属的模板读到一次，所以「算全部模板」的总读取量
  *    约等于一次全表扫描 —— 因此不必只挑热门模板。
+ *    贡献者少于 3 的模板不跑聚合，直接写抑制快照（见 shared/stats-publish.ts）。
  * 4. **非实时可接受**：站点每天只新增约 188 条 item，12 小时刷新一次无感知。
  *
  * ## 部署
@@ -33,6 +34,12 @@
  * 手动触发（首次引导 / 排障）：
  *   curl -X POST https://<worker>.workers.dev/refresh -H "Authorization: Bearer <token>"
  */
+
+import {
+    encodeStatsSnapshot,
+    shouldSuppressStats,
+    suppressedStats,
+} from '../../../shared/stats-publish';
 
 interface Env {
     DB: D1Database;
@@ -279,14 +286,16 @@ async function refreshStats(
 ): Promise<{ templates: number }> {
     const { results: templates } = await db
         .prepare(
-            `SELECT template_id, COUNT(*) AS saves
+            `SELECT template_id,
+                    COUNT(*) AS saves,
+                    COUNT(DISTINCT user_hash) AS contributors
              FROM saves
              GROUP BY template_id
              ORDER BY saves DESC
              LIMIT ?`,
         )
         .bind(maxTemplates)
-        .all<{ template_id: string; saves: number }>();
+        .all<{ template_id: string; saves: number; contributors: number }>();
 
     const now = Math.floor(Date.now() / 1000);
     const cacheWrites: D1PreparedStatement[] = [];
@@ -294,17 +303,32 @@ async function refreshStats(
     for (let i = 0; i < templates.length; i += STATS_CONCURRENCY) {
         const chunk = templates.slice(i, i + STATS_CONCURRENCY);
         const computed = await Promise.all(
-            chunk.map((t) => computeTemplateStats(db, t.template_id)),
+            chunk.map((t) =>
+                shouldSuppressStats(t.contributors)
+                    // 贡献者不足的模板不跑重聚合（结果本来也要被抑制），
+                    // 直接写抑制快照 —— 与 functions/api/stats 同一条发布规则。
+                    ? Promise.resolve(null)
+                    : computeTemplateStats(db, t.template_id),
+            ),
         );
 
         for (let j = 0; j < chunk.length; j++) {
+            const target = chunk[j];
+            const payload = shouldSuppressStats(target.contributors)
+                ? suppressedStats()
+                : computed[j] ?? {};
             cacheWrites.push(
                 db
                     .prepare(
                         'INSERT OR REPLACE INTO statistics_cache (template_id, period, data, updated_at) VALUES (?, ?, ?, ?)',
                     )
                     // period 固定为 'all'：/api/stats 只会请求这一档
-                    .bind(chunk[j].template_id, 'all', JSON.stringify(computed[j]), now),
+                    .bind(
+                        target.template_id,
+                        'all',
+                        JSON.stringify(encodeStatsSnapshot(payload)),
+                        now,
+                    ),
             );
         }
     }

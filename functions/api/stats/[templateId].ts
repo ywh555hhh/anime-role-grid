@@ -1,3 +1,12 @@
+import {
+    STATS_SNAPSHOT_VERSION,
+    decodeStatsSnapshot,
+    encodeStatsSnapshot,
+    shouldSuppressStats,
+    suppressedStats,
+    type StatsPublication,
+} from '../../../shared/stats-publish'
+
 /**
  * 统计结果的“新鲜”阈值（秒）。
  *
@@ -78,10 +87,13 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
         }
 
         // 请求里的 period 不参与任何键：见 STATS_PERIOD 的注释。
+        // 键里带快照版本号：升级前写下的边缘缓存条目（可能含单参与者的精确票数）
+        // 就此不再匹配，避免「代码改了但旧缓存还在端」的窗口。
         const cache = caches.default
-        const cacheKey = new Request(`https://stats-cache.internal/${templateId}/${STATS_PERIOD}`, {
-            method: 'GET',
-        })
+        const cacheKey = new Request(
+            `https://stats-cache.internal/${templateId}/${STATS_PERIOD}/v${STATS_SNAPSHOT_VERSION}`,
+            { method: 'GET' },
+        )
         const cached = await cache.match(cacheKey)
 
         // 1) 边缘缓存仍新鲜 → 直接返回，完全不碰 D1
@@ -188,7 +200,11 @@ async function getStats(
         const age = Math.floor(Date.now() / 1000) - (row.updated_at || 0)
         if (age >= 0 && age < CACHE_TTL_SECONDS) {
             try {
-                return { data: JSON.parse(row.data) as unknown, source: 'ROW' }
+                const decoded = decodeStatsSnapshot(JSON.parse(row.data) as unknown)
+                if (decoded) return { data: decoded, source: 'ROW' }
+                // 升级前的裸对象快照（可能含单参与者模板的精确票数）：
+                // 不能只因为「还没过期」就端出去，落到下面的重算。
+                console.warn(`[Stats] 忽略旧格式快照 template=${templateId}，改为重算`)
             } catch (error) {
                 // 快照内容坏了：不要返回坏数据，改为重算
                 console.error(
@@ -251,8 +267,51 @@ interface StatsCandidate {
 /** 形如 { [格子标签]: 候选列表 } */
 type StatsBySlot = Record<string, StatsCandidate[]>
 
+/**
+ * 数一数这个模板有多少个独立贡献者（按 user_hash 去重）。
+ *
+ * 走 idx_saves_template，读取量只与该模板的 saves 数有关。
+ * 读快照的请求不会走到这里：只有 ROW miss / 旧格式 / 重算时才查。
+ */
+async function countContributors(env: Env, templateId: string): Promise<number> {
+    const row = await env.DB.prepare(
+        'SELECT COUNT(DISTINCT user_hash) AS contributors FROM saves WHERE template_id = ?',
+    )
+        .bind(templateId)
+        .first<{ contributors: number }>()
+
+    return Number(row?.contributors ?? 0)
+}
+
+/** 写回 v2 快照：读端（本文件 + 快照 Worker）只认带版本号的格式 */
+async function writeStatsSnapshot(
+    env: Env,
+    templateId: string,
+    data: StatsPublication,
+): Promise<void> {
+    await env.DB.prepare(
+        `INSERT OR REPLACE INTO statistics_cache (template_id, period, data, updated_at) VALUES (?, ?, ?, ?)`
+    )
+        .bind(
+            templateId,
+            STATS_PERIOD,
+            JSON.stringify(encodeStatsSnapshot(data)),
+            Math.floor(Date.now() / 1000),
+        )
+        .run()
+}
+
 // The Heavy Lifter
-async function updateStats(env: Env, templateId: string): Promise<StatsBySlot> {
+async function updateStats(env: Env, templateId: string): Promise<StatsPublication> {
+    // 0) 发布门槛：独立贡献者不足的模板不聚合、只写抑制快照。
+    //    放在最前面，既避免从精确票数反推出个人选择，也省掉一次重聚合。
+    const contributors = await countContributors(env, templateId)
+    if (shouldSuppressStats(contributors)) {
+        const suppressed = suppressedStats()
+        await writeStatsSnapshot(env, templateId, suppressed)
+        return suppressed
+    }
+
     // Only 'total' (all) is supported now per user request
     // No time filter needed for 'all'
 
@@ -295,12 +354,8 @@ async function updateStats(env: Env, templateId: string): Promise<StatsBySlot> {
         }
     }
 
-    const jsonString = JSON.stringify(statsBySlot)
-
-    // Write back to cache
-    await env.DB.prepare(
-        `INSERT OR REPLACE INTO statistics_cache (template_id, period, data, updated_at) VALUES (?, ?, ?, ?)`
-    ).bind(templateId, STATS_PERIOD, jsonString, Math.floor(Date.now() / 1000)).run()
+    // Write back to cache (v2 快照；读端只认带版本号的格式)
+    await writeStatsSnapshot(env, templateId, statsBySlot)
 
     return statsBySlot
 }

@@ -239,7 +239,9 @@ it('三个端点在 D1 回源失败时降级返回旧快照，而不是报错', 
 
     // ===================== /api/stats/<id> =====================
     await clearCache()
-    const statsBody = JSON.stringify({ slot0: [{ name: 'char1', id: 1, image: null, count: 3 }] })
+    // v2 快照格式（{v:2, slots}）：旧版裸对象会被读端当作升级前数据重算，
+    // 这里用当前格式，验证的才是「快照新鲜 → ROW」本身。
+    const statsBody = JSON.stringify({ v: 2, slots: { slot0: [{ name: 'char1', id: 1, image: null, count: 3 }] } })
     const ctxStats = (db: D1Database) => ({
         ...ctx,
         env: { DB: db },

@@ -2,18 +2,34 @@
 import { ref, computed } from 'vue'
 import { useGridStore } from '~/stores/gridStore'
 import { proxyImage } from '~/logic/imageUrl'
+import { isSuppressedStats, type StatsCandidate } from '~/types'
 
 const store = useGridStore()
 const isOpen = ref(false)
 
-const hasStats = computed(() => store.stats && Object.keys(store.stats).length > 0)
+/** 贡献者不足时后端只回抑制标记：不展示任何票数，也不当成「暂无数据」 */
+const suppressed = computed(() =>
+    store.stats && isSuppressedStats(store.stats) ? store.stats : null
+)
+
+// 正常响应是「格子标签 → 候选列表」；抑制响应先被上面摘走
+const statsSlots = computed<Record<string, StatsCandidate[]>>(() => {
+    const stats = store.stats
+    if (!stats || isSuppressedStats(stats)) return {}
+    return stats
+})
+
+const hasStats = computed(() => Object.keys(statsSlots.value).length > 0)
 // Filter stats to only show slots that have votes
 const sortedStats = computed(() => {
-    if (!store.stats) return []
-    return Object.entries(store.stats).map(([label, candidates]) => ({
-        label,
-        candidates: candidates as any[] // Temporarily cast to any[] or StatsCandidate[] if imported
-    })).filter(item => item.candidates.length > 0)
+    return Object.entries(statsSlots.value)
+        .map(([label, candidates]) => ({
+            label,
+            candidates,
+            // 进度条分母：票数最高的候选（候选为空时下面会被过滤掉）
+            topCount: candidates[0]?.count ?? 0,
+        }))
+        .filter(item => item.candidates.length > 0)
 })
 
 function toggleOpen() {
@@ -70,6 +86,12 @@ function handleLoad() {
              <span class="text-xs text-gray-400">正在实时汇总全宇宙的投票...</span>
         </div>
 
+        <!-- Suppressed View: 贡献者不足，不公开精确票数 -->
+        <div v-else-if="!store.statsLoading && suppressed" class="text-center py-8 text-gray-400 text-sm">
+            参与人数少于 {{ suppressed.minContributors }} 人，暂不公开精确票数。
+            <span class="block mt-1 text-xs text-gray-300">（人太少时，票数能反推出具体是谁选的）</span>
+        </div>
+
         <!-- Empty State (Only if loaded and empty) -->
         <div v-else-if="!store.statsLoading && store.stats && !hasStats" class="text-center py-8 text-gray-400 text-sm">
             暂无数据，快来投出你的神圣一票！
@@ -111,7 +133,7 @@ function handleLoad() {
                             <div class="w-full bg-gray-100 h-1.5 rounded-full mt-1 overflow-hidden">
                                 <div 
                                     class="h-full bg-primary opacity-50" 
-                                    :style="{ width: `${(cand.count / slot.candidates[0].count) * 100}%` }"
+                                    :style="{ width: `${(cand.count / (slot.topCount || 1)) * 100}%` }"
                                 />
                             </div>
                         </div>

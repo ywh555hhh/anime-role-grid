@@ -68,7 +68,7 @@ interface DbOptions {
     snapshot?: { data: string; updated_at: number } | null
     /** templateExists 的结果 */
     exists?: boolean
-    /** 重算聚合返回的行 */
+    /** 量算聚合返回的行 */
     rows?: Array<{
         slot_label: string
         character_name: string
@@ -76,6 +76,11 @@ interface DbOptions {
         img_url: string | null
         vote_count: number
     }>
+    /**
+     * 该模板的独立贡献者数（发布门槛）。默认 5 ≥ 阈值，保证旧用例拿到正常榜单；
+     * 需要验证抑制时传 1 / 2。
+     */
+    contributors?: number
 }
 
 function makeEnv(options: DbOptions = {}): { env: { DB: unknown }; calls: DbCall[] } {
@@ -90,6 +95,10 @@ function makeEnv(options: DbOptions = {}): { env: { DB: unknown }; calls: DbCall
                     return {
                         async first() {
                             if (sql.includes('statistics_cache')) return options.snapshot ?? null
+                            // updateStats 先数独立贡献者（发布门槛：低于阈值就抑制，不跑聚合）
+                            if (/COUNT\(DISTINCT user_hash\)/i.test(sql)) {
+                                return { contributors: options.contributors ?? 5 }
+                            }
                             if (sql.includes('custom_templates')) {
                                 return options.exists ? { found: 1 } : null
                             }

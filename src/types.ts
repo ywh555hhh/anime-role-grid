@@ -80,4 +80,26 @@ export interface StatsCandidate {
     count: number;
 }
 
-export type StatsResponse = Record<string, StatsCandidate[]>;
+/**
+ * 参与人数不足时的抑制标记：整个模板都不返回票数。
+ * 与 shared/stats-publish.ts 的阈值一致，字段也相同。
+ */
+export interface SuppressedStats {
+    suppressed: true;
+    minContributors: number;
+}
+
+/**
+ * 统计接口响应：正常时是「格子标签 → 候选列表」；
+ * 模板贡献者少于门槛时只有抑制标记（防止精确票数反推出个人选择）。
+ */
+export type StatsResponse = Record<string, StatsCandidate[]> | SuppressedStats;
+
+/** 类型守卫：区分抑制标记与正常的格子映射 */
+export function isSuppressedStats(value: unknown): value is SuppressedStats {
+    return (
+        typeof value === 'object' &&
+        value !== null &&
+        (value as { suppressed?: unknown }).suppressed === true
+    );
+}
