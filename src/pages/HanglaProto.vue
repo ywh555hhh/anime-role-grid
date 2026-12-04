@@ -28,7 +28,7 @@
  * 数据来源：经 vite 的 dev proxy 调用 /api/search（服务端代理，带鉴权与缓存）。
  * 网络失败时回落到硬编码的 28 个真实角色，保证原型永远能用。
  */
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { VueDraggable } from 'vue-draggable-plus'
 import { PROTO_POOL } from '~/pages/hangla-proto-items'
 import { bgmThumb, proxyImage } from '~/logic/imageUrl'
@@ -334,6 +334,29 @@ const persistBoard = debounce(
     300,
 )
 watch(tiers, persistBoard, { deep: true })
+
+/**
+ * 页面要走了就别再等去抖 —— 立刻把待写入的快照落地。
+ *
+ * 300ms 去抖是为了拖拽不卡（localStorage 是同步 IO），代价是最后一次修改
+ * 还悬在内存里。用户在窗口期内刷新 / 关标签 / 切后台，读到的就是上一次的版本，
+ * 拖拽和批量添加最容易中招。
+ *
+ *   pagehide          刷新、关页面、跳链时触发（bfcache 也算），比 beforeunload
+ *                     可靠：手机上 beforeunload 常被直接跳过。
+ *   visibilitychange  切后台/切标签时更早触发，移动端尤其重要（可能不等到 pagehide
+ *                     就因内存被回收）。只处理 hidden，显示出来时不必写。
+ */
+function flushBoardNow() { persistBoard.flush() }
+function onVisibilityChange() {
+    if (document.visibilityState === 'hidden') flushBoardNow()
+}
+window.addEventListener('pagehide', flushBoardNow)
+document.addEventListener('visibilitychange', onVisibilityChange)
+onBeforeUnmount(() => {
+    window.removeEventListener('pagehide', flushBoardNow)
+    document.removeEventListener('visibilitychange', onVisibilityChange)
+})
 
 // ---------------------------------------------------------------- 层级编辑
 

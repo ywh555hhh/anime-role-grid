@@ -117,19 +117,51 @@ export function removeStored(key: string, kind: StorageKind = "local"): void {
 
 // ---------------------------------------------------------------- 工具
 
+/**
+ * 去抖后的函数。
+ *
+ * 带 `flush` / `cancel` 是有意的：去抖的代价是「最后一次修改还悬在内存里」，
+ * 页面在窗口期内被关掉/隐藏就会丢掉它。调用方需要在 pagehide 这类最后时机
+ * 主动 `flush`，而不是只能干等计时器。
+ */
+export interface Debounced<A extends unknown[]> {
+   (...args: A): void;
+   /** 立刻执行待触发的调用（没有待触发的就什么都不做） */
+   flush: () => void;
+   /** 丢弃待触发的调用 */
+   cancel: () => void;
+}
+
 /** 去抖：把高频写入（拖拽）合并成一次 */
 export function debounce<A extends unknown[]>(
    fn: (...args: A) => void,
    ms: number,
-): (...args: A) => void {
+): Debounced<A> {
    let timer: number | undefined;
-   return (...args: A) => {
-      if (timer !== undefined) window.clearTimeout(timer);
-      timer = window.setTimeout(() => {
-         timer = undefined;
-         fn(...args);
-      }, ms);
+   /** 最近一次调用的参数：flush 时必须用最新的那份，不能是首次的 */
+   let pending: A | undefined;
+   const run = () => {
+      timer = undefined;
+      const args = pending;
+      pending = undefined;
+      if (args) fn(...args);
    };
+   const debounced = ((...args: A) => {
+      if (timer !== undefined) window.clearTimeout(timer);
+      pending = args;
+      timer = window.setTimeout(run, ms);
+   }) as Debounced<A>;
+   debounced.flush = () => {
+      if (timer === undefined) return;
+      window.clearTimeout(timer);
+      run();
+   };
+   debounced.cancel = () => {
+      if (timer !== undefined) window.clearTimeout(timer);
+      timer = undefined;
+      pending = undefined;
+   };
+   return debounced;
 }
 
 /** 通用校验器工厂：数组 + 每项通过 item */
