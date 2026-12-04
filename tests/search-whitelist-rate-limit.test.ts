@@ -278,3 +278,115 @@ describe('/api/search 输入边界', () => {
         expect(fetchCalls).toHaveLength(0)
     })
 })
+
+// ---------------------------------------------------------------- 请求体上限
+
+describe('/api/search 请求体上限', () => {
+    /**
+     * 合法 JSON、本身能通过 `parseSearchRequest`，只是被空白填充到远超上限。
+     * 之所以强调「合法」：如果实现先进解析再校验，这个 body 会返回 200；
+     * 只有「解析之前就按字节拒掉」才会是 413 —— 用例因此能区分两种实现。
+     */
+    function oversizedValidBody(): string {
+        return JSON.stringify({ keyword: 'saber', searchMode: 'character' }) + ' '.repeat(16 * 1024)
+    }
+
+    it('声明 Content-Length 超限 → 413，且请求体一个字节都不读', async () => {
+        const handler = await loadHandler()
+
+        // 声明超限时必须以头部为准直接拒绝：这个 getReader 只要被调用就炸
+        let readAttempts = 0
+        const body = {
+            getReader() {
+                readAttempts += 1
+                throw new Error('body must not be read when Content-Length exceeds the limit')
+            },
+        }
+
+        const request = {
+            url: 'https://oshigrid.me/api/search',
+            method: 'POST',
+            headers: new Headers({
+                'Content-Type': 'application/json',
+                // 1 MiB 声明值，上限是 8 KiB
+                'Content-Length': String(1024 * 1024),
+            }),
+            body,
+        }
+
+        const res = await handler(makeContext(request as unknown as Request) as never)
+        expect(res.status).toBe(413)
+        expect(await res.text()).toContain('Payload too large')
+        expect(readAttempts).toBe(0)
+        expect(fetchCalls).toHaveLength(0)
+        expect(cache.store.size).toBe(0)
+    })
+
+    it('无 Content-Length（分块传输）超限 → 413，不进参数解析也不回源', async () => {
+        const handler = await loadHandler()
+
+        const payload = new TextEncoder().encode(oversizedValidBody())
+        // 拆成多块，每块都远小于上限，总量超限：证明是边读边累计字节，不是只看第一块
+        const chunks: Uint8Array[] = []
+        for (let i = 0; i < payload.length; i += 1024) chunks.push(payload.subarray(i, i + 1024))
+
+        const request = new Request('https://oshigrid.me/api/search', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: new ReadableStream<Uint8Array>({
+                start(controller) {
+                    for (const chunk of chunks) controller.enqueue(chunk)
+                    controller.close()
+                },
+            }),
+            duplex: 'half',
+        } as RequestInit & { duplex: 'half' })
+
+        // 前提：确实没有声明长度，走的是边读边计数那条路
+        expect(request.headers.get('Content-Length')).toBeNull()
+
+        const res = await handler(makeContext(request) as never)
+        expect(res.status).toBe(413)
+        expect(await res.text()).toContain('Payload too large')
+        expect(fetchCalls).toHaveLength(0)
+        expect(cache.store.size).toBe(0)
+    })
+
+    it('缓存命中也先卡体积：已缓存关键词的后续超大 body 仍是 413', async () => {
+        const handler = await loadHandler()
+        const ip = '203.0.113.9'
+
+        // 先用正常体积回源一次，让缓存里有这个关键词
+        let res = await handler(makeContext(makeRequest({ keyword: 'saber' }, { ip })) as never)
+        expect(res.status).toBe(200)
+        expect(fetchCalls).toHaveLength(1)
+
+        // 命中缓存（旧实现里这条路径既不限流也不卡体积）
+        res = await handler(makeContext(makeRequest({ keyword: 'saber' }, { ip })) as never)
+        expect(res.status).toBe(200)
+        expect(fetchCalls).toHaveLength(1)
+
+        // 同样关键词 + 超大 body：体积检查在 cache.match 之前，直接 413
+        res = await handler(makeContext(makeRequest(oversizedValidBody(), { ip })) as never)
+        expect(res.status).toBe(413)
+        expect(fetchCalls).toHaveLength(1)
+    })
+
+    it('上限内的正常请求仍照常回源（没把上限做小）', async () => {
+        const handler = await loadHandler()
+        const res = await handler(
+            makeContext(
+                makeRequest({
+                    keyword: 'saber',
+                    searchMode: 'subject',
+                    filter: { type: [2], tag: ['Fate'], air_date: ['>=2006-01-01'] },
+                    sort: 'heat',
+                    limit: 20,
+                    offset: 0,
+                }),
+            ) as never,
+        )
+        expect(res.status).toBe(200)
+        expect(fetchCalls).toHaveLength(1)
+    })
+})

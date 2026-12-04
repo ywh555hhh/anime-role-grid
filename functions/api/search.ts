@@ -1,7 +1,7 @@
 /**
  * `/api/search` —— Bangumi 搜索代理（服务端持有 token）
  *
- * 这个接口是匿名可用的，背后是我们自己的 Bangumi token，因此有三件事必须做对：
+ * 这个接口是匿名可用的，背后是我们自己的 Bangumi token，因此有四件事必须做对：
  *   1. **限流**：按 IP + 本 isolate 全局每分钟配额惰性限流（429），
  *      防止有人拿它当免费搜索 API 耗尽 token 配额。
  *   2. **字段白名单**：请求体只保留已定义的字段（keyword/filter/sort/limit/offset/searchMode），
@@ -9,13 +9,25 @@
  *      攻击者随便加字段就能制造无限个不同的缓存键与上游请求。
  *   3. **规范化缓存键**：缓存键只用归一化后的字段白名单 +
  *      固定的 URL（丢掉请求自身的 query string），同样的搜索永远命中同一个条目。
+ *   4. **请求体上限**：在解析之前按字节读（8 KiB，超限 413）。
+ *      旧实现是裸 `await request.json()`，且限流在解析之后、缓存 miss 才触发，
+ *      对已缓存的关键词反复发超大 body 既不耗 token 也不受限流，内存由客户端决定。
  *
  * 注意：限流计数在 isolate 内存里，跨 colo/跨 isolate 不共享，是**近似**限流。
  * 对「别把 token 打光」这个目标足够（真正的硬配额由 Bangumi 侧兜底），
  * 又不至于为每次搜索多读写一次 D1。
  */
 
+import { readBodyWithLimit } from '../_lib/request-body'
+
 // ---------------------------------------------------------------- 字段白名单
+
+/**
+ * 请求体上限。白名单字段全填满也只有 keyword(100) + filter 数组，几 KiB 绰绰有余。
+ * 之前是裸 `await request.json()`：body 多大就解析多大，缓存命中的关键词还能反复发，
+ * 既不耗 token 也不受限流，单请求就能把 isolate 内存打满。
+ */
+const MAX_BODY_BYTES = 8 * 1024
 
 /** keyword 长度上限：Bangumi 搜索没有长关键词的用例，超过就是异常输入 */
 const MAX_KEYWORD_LENGTH = 100
@@ -268,9 +280,17 @@ export const onRequestPost = async (context: any) => {
 
     try {
         // 1. Parse & normalize（只保留白名单字段）
+        //    先按字节上限读，超限在解析之前就拒掉 —— 否则 body 大小由客户端说了算。
+        const bodyResult = await readBodyWithLimit(request, MAX_BODY_BYTES)
+        if (!bodyResult.ok) {
+            return bodyResult.reason === 'too-large'
+                ? jsonError(413, 'Payload too large', { 'Cache-Control': 'no-store' })
+                : jsonError(400, 'Unreadable request body')
+        }
+
         let body: unknown
         try {
-            body = await request.json()
+            body = JSON.parse(bodyResult.text)
         } catch {
             return jsonError(400, 'Invalid JSON payload')
         }
