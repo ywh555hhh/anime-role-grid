@@ -256,12 +256,34 @@ const flashTier = ref<number | null>(null)
  * 刻意不用 window.alert：它会**阻塞整个页面**（连 CDP 的输入事件都发不进去），
  * 在手机上也很难看。toast 是非阻塞的，不影响接着操作。
  */
+interface ToastAction {
+    label: string
+    run: () => void
+}
+
 const toast = ref('')
+/** 提示条上的可选动作（如"撤销"）。toast 消失时一并清掉，避免点到已过期的动作 */
+const toastAction = ref<ToastAction | null>(null)
 let toastTimer: number | undefined
-function showToast(msg: string, ms = 2600) {
+function showToast(msg: string, ms = 2600, action: ToastAction | null = null) {
     toast.value = msg
+    toastAction.value = action
     if (toastTimer !== undefined) window.clearTimeout(toastTimer)
-    toastTimer = window.setTimeout(() => (toast.value = ''), ms)
+    toastTimer = window.setTimeout(() => {
+        toast.value = ''
+        toastAction.value = null
+    }, ms)
+}
+function clearToast() {
+    if (toastTimer !== undefined) window.clearTimeout(toastTimer)
+    toast.value = ''
+    toastAction.value = null
+}
+function runToastAction() {
+    const action = toastAction.value
+    if (!action) return
+    clearToast()
+    action.run()
 }
 
 interface Snapshot { tiers: Tier[] }
@@ -287,10 +309,20 @@ function redo() {
     tiers.value = s.tiers
 }
 function resetAll() {
-    undoStack.value = []; redoStack.value = []
+    // 重置是破坏性操作，必须先存一份快照：否则点错一次就找不回整张榜。
+    // 撤销栈刻意**不清空** —— 重置前的删除/排序也仍然可以继续撤销。
+    pushHistory()
     tiers.value = buildTiers()
-    // 连记忆一起清：否则刷新一下旧榜又回来了，比不重置更困惑
+    // 连记忆一起清：否则刷新一下旧榜又回来了，比不重置更困惑。
+    // 撤销时 watch(tiers) 会把恢复后的榜单重新写回，所以刷新也还在。
     removeStored(STORE_KEYS.board)
+    showToast('已重置为默认层级', 6000, {
+        label: '撤销',
+        run: () => {
+            undo()
+            showToast('已恢复重置前的榜单')
+        },
+    })
 }
 
 // ---------------------------------------------------------------- 记忆：写回榜
@@ -1124,9 +1156,14 @@ const stateSummary = computed(() => ({
     <!-- ===== 轻提示（非阻塞） ===== -->
     <div
       v-if="toast"
-      class="fixed left-1/2 -translate-x-1/2 bottom-32 z-[70] px-3 py-2 rounded-lg bg-gray-900/90 text-white text-xs shadow-lg pointer-events-none max-w-[86vw] text-center"
+      class="fixed left-1/2 -translate-x-1/2 bottom-32 z-[70] px-3 py-2 rounded-lg bg-gray-900/90 text-white text-xs shadow-lg pointer-events-none max-w-[86vw] flex items-center gap-2"
     >
-      {{ toast }}
+      <span class="text-center">{{ toast }}</span>
+      <button
+        v-if="toastAction"
+        class="pointer-events-auto shrink-0 font-bold text-primary underline"
+        @click="runToastAction"
+      >{{ toastAction.label }}</button>
     </div>
 
     <!-- ===== 导出结果 ===== -->
