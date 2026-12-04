@@ -1426,3 +1426,112 @@ diff 只有 1 行（`v-if`）+ 3 行注释；`text-[9px] text-gray-400 leading-t
 
 `backlog.md`：本轮这一条（B 阶段新增「结果卡元信息行空着就不占位」）已勾 `- [x]`（带 commit），
 其余仍是风险区 5 条 `BLOCKED`，等拍板。
+
+---
+
+# 第十八轮：队列只剩拍板项，本轮不下单，改成「量一遍找缺陷」
+
+> 本轮 **0 文案改动 / 0 代码改动**。理由先说清楚：`backlog.md` 里剩下的 5 条全部在「风险区」、
+> 全部带 `BLOCKED`，按规矩一条都不能碰，而「需要人拍板」的不能靠猜。所以这一轮做的是
+> **把下一个真缺陷量出来、写成一条可一句话拍板的条目**，而不是自己发明一条改动去做。
+
+## 一、没从队列取条目的依据
+
+```bash
+grep -n '^- \[ \]' /root/missions/hangla/backlog.md
+# 125/128/130/133/137 → 5 条，全部在「风险区」，每条下面都跟着一行 `BLOCKED: …`
+```
+
+A 阶段（减字）与 B 阶段（美化）的条目已全部勾完；剩下的是 6 个待拍板（其中 5 条在 backlog，
+`导出失败：{{err}}` 那条只在本文档登记）。
+
+## 二、量法（沿用第 13/15/16/17 轮）
+
+```bash
+npm run dev                                                    # vite :5173
+google-chrome --headless=new --remote-debugging-port=9222 \
+  --user-data-dir=/tmp/chrome-probe --no-sandbox about:blank   # Chrome/158
+# CDP：Emulation.setDeviceMetricsOverride 390×844 dpr=2
+#      Fetch.enable 拦 *api/search* → 喂固定结果集（9 条 / total=5）
+#      逐元素 getBoundingClientRect() + getComputedStyle()
+```
+
+本轮把主页 / 编辑模式 / 挑错器 / 筛选面板 四个状态各截了一张图，并对全部 `[data-block]`
+与按钮求 `getBoundingClientRect()`，对按钮再取 `borderStyle / borderWidth / borderColor`。
+
+## 三、发现 ①（真缺陷，但修法要人拍板）：`btn-outline-*` 的边框其实从来没画出来
+
+**现象**：主页底部那排「层级编辑 / 撤销 / 重做 / 重置 / 看状态」、筛选面板的「清空全部」
+在 390 屏上完全没有边界，读起来像一行普通文字；而 `uno.config.ts` 里它们用的快捷方式是
+`btn-outline-gray`，字面写着 `border-2 border-gray-300`。
+
+**量到的原因**（`getComputedStyle`，390×844 实机）：
+
+| 控件 | class | border-style | border-width | border-color |
+|---|---|---|---|---|
+| 层级编辑 / 重置 / 看状态 / 清空全部 | `btn-outline-gray …` | `none` | **`0px`** | `rgb(209,213,219)`（= gray-300，类生效了） |
+| 导出图片（对照） | `btn-primary …` | `none` | `0px` | 默认 |
+
+`btn-outline-*` = `btn` + `border-2 border-gray-300`，而 `btn` 里有 `border-none`
+（`border-style: none`）。两者改的是不同长属性，**不互相覆盖，而是叠在一起**：
+`border-style: none` 让 `border-width` 的「使用值」强制为 0 —— 于是 `border-gray-300` 上了色也看不见。
+同一条 `border-none` 也把 `btn-outline-primary` 的 `border-2 border-primary` 一起杀了。
+
+**影响面**（`grep` 全仓 11 处，5 个文件）：
+
+| 文件 | 处数 | 说明 |
+|---|---|---|
+| `src/pages/HanglaProto.vue` | 6 | 底部四个次级键 + 「看状态」+ 筛选面板「清空全部」 |
+| `src/components/GridActionButtons.vue` | 2 | 格子编辑器两个 `flex-1` 主次键 |
+| `src/components/ImageExportModal.vue` | 2 | 导出弹框两个 `w-full` 键 |
+| `src/pages/NetCheck.vue` | 1 | 复制报告 |
+
+**为什么不定成「直接修」**：修根因要动 `uno.config.ts` 的 `btn`，那是全站 5 个文件共用的 token
+（第 10 轮 `hg-ctl` 也只是**新增**、没改老的）。我把「补回边框」在实机上模拟了一遍
+（CDP 里给 `.btn-outline-gray` 打 `border-style: solid; border-width: 2px`），390×844 实测：
+
+| 量 | 改前（现状） | 模拟补回 2px 边框 |
+|---|---|---|
+| 五个键宽 | 64 / 40 / 40 / 40 / 52（和 236） | 68 / 44 / 44 / 44 / 56（和 256） |
+| 行高 | 40 | 40（未变） |
+| 横向溢出 | 390/390 | 390/390（未溢出，不换行） |
+| 观感 | 一行灰字，按钮感弱 | **五个描边框把这条 40px 的底栏塞满，比现在更吵**；禁用态的 撤销/重做 半透明边框更脏 |
+
+也就是说「补回边框」在主操作行上**不一定更好看**，但筛选面板里「清空全部」跟一棵粉色实心药丸
+并排、又毫无边界，是明显更像 bug 的那一处。两种判断都成立 → 这正是要拍板的地方，不是能猜的。
+
+三个可选做法：
+
+- **A 保持现状**：承认全站的 `btn-outline-*` 是「无边框文字键」设计，只把快捷方式里的
+  `border-2 border-gray-300` / `border-2 border-primary` 两段死代码删掉（零视觉变化，纯清理命名）。
+- **B 只修筛选面板的「清空全部」**：让它跟「完成」并排时看得出是可点键（要新增一条页面内快捷方式，
+  等于承认全站无边框是有意的）。
+- **C 全局补回边框**：`btn` 里去掉 `border-none`（或把 `border-none` 只留给 `btn-primary`），
+  两个 outline 变体恢复边框，全站 5 个文件共 11 处一起变（实测不溢出、不换行，但底栏变吵）。
+
+## 四、发现 ②（登记，不算缺陷）：编辑模式右侧控制列上下 0 内缩
+
+第 11 轮为了 40px 可点面积，把 ▲▼✕ 定成 40×40、色板 24×20，`20 + 4 + 40 = 64`
+正好等于层级行的内容高 —— 于是这一列**上顶天下顶地**，而左边的物品块 / 虚线＋都留 8px。
+实测（390×844，编辑模式）：行内容盒 64，控制列内容 64，上下内缩各 0。
+这是第 11 轮写在代码注释里的有意取舍（再收就要么把键压到 36，要么把行撑高），本轮只登记。
+
+## 五、观察（不动，超出本轮两个目标）
+
+- 挑错器弹框**没有 Esc 关闭、没有焦点陷阱**（只有右上角 × 与遮罩/按钮）。属于交互与可访问性改动，
+  既不属「减字」也不属「间距/对齐/层级/状态」，只在本文档挂账。
+- 结果区上方「已加载 N 条 / 共 M 条」计数行 `pb-1`（下 4px）、上方 `p-2` 给 8px —— 4px 不对称，
+  但它和「`已加载 N 条` 同屏两处」那条拍板项是同一片区域，等那条定了再一起动。
+
+## 六、验证
+
+1. `npm run build` 绿（vue-tsc + vite build）。
+2. `npx vitest run` 绿：**42 文件 / 244 例**（与上一轮一致，本轮无新增用例 —— 没有代码改动可钉）。
+3. 文案计数：页面仍 **54** 处，本轮 R1..R7 命中全 0，删 0 处、保留 0 处新增登记。
+4. 视觉：本轮 0 改动（上面「模拟补回边框」只是 CDP 里临时打的 inline style，没有落进仓库）。
+
+## 七、队列状态
+
+`backlog.md` 风险区 5 → **6** 条，全部 `BLOCKED`。新增的一条就是「发现 ①」，
+`BLOCKED:` 写在同一条 `- [ ]` 行内（方便夜间脚本把问题原样念出来）。
+一句话拍板即可，拍完下一轮就能直接做。
