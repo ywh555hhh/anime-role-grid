@@ -8,7 +8,9 @@
     "dev:full": "wrangler pages dev -- npm run dev",
     "build": "vue-tsc -b && vite build",
     "preview": "vite preview",
-    "test": "vitest"
+    "test": "vitest",
+    "typecheck": "vue-tsc -b",
+    "lint": "oxlint src functions shared workers scripts tests vite.config.ts vitest.config.ts uno.config.ts"
   },
   "dependencies": {
     "@libsql/client": "^0.15.15",
@@ -41,6 +43,7 @@
     "dotenv": "^17.2.3",
     "drizzle-kit": "^0.31.8",
     "jsdom": "^27.3.0",
+    "oxlint": "^1.96.0",
     "tsx": "^4.20.6",
     "typescript": "~5.9.3",
     "unocss": "^66.5.9",

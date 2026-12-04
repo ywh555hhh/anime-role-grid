@@ -60,6 +60,10 @@ npm install
 # 2. 启动开发服务器 (包含 Cloudflare Functions 模拟)
 npm run dev
 # 访问 http://localhost:5173
+
+# 3. 类型检查 / 静态检查（build 会顺带跑类型检查，想看单点结果用这两个）
+npm run typecheck   # vue-tsc -b，项目引用覆盖 src/ 与 tests/
+npm run lint        # oxlint，扫 src functions shared workers scripts tests 与根配置
 ```
 
 #### 本地环境变量（`.dev.vars` / `.env`）
