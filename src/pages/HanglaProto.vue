@@ -1028,7 +1028,7 @@ const stateSummary = computed(() => ({
             @change="renameTier(tier, ($event.target as HTMLInputElement).value)"
           />
           <span v-else class="text-sm font-black tracking-wide text-center leading-tight">{{ tier.name }}</span>
-          <span class="text-[10px] opacity-90 mt-0.5">{{ tier.items.length }}</span>
+          <span class="text-[10px] opacity-90 mt-1">{{ tier.items.length }}</span>
         </div>
 
         <!-- 已有的物品 + 末尾的「虚线 + 空位」 -->
@@ -1040,7 +1040,7 @@ const stateSummary = computed(() => ({
           :delay-on-touch-only="true"
           :force-fallback="true"
           :fallback-on-body="true"
-          class="flex-1 min-w-0 flex items-center gap-1 px-1.5 py-1.5 overflow-x-auto overflow-y-hidden"
+          class="flex-1 min-w-0 flex items-center gap-1 px-2 py-2 overflow-x-auto overflow-y-hidden"
           style="overscroll-behavior: contain; min-height: 48px;"
           @start="onDragStart"
         >
@@ -1072,14 +1072,14 @@ const stateSummary = computed(() => ({
         </VueDraggable>
 
         <!-- 编辑控件 -->
-        <div v-if="editMode" class="shrink-0 flex flex-col justify-center gap-0.5 pr-1">
+        <div v-if="editMode" class="shrink-0 flex flex-col justify-center gap-1 pr-1">
           <input
             type="color"
             :value="tier.color"
             class="w-6 h-5 p-0 border-0 bg-transparent"
             @input="recolorTier(tier, ($event.target as HTMLInputElement).value)"
           />
-          <div class="flex gap-0.5">
+          <div class="flex gap-1">
             <button class="text-[10px] px-1 bg-gray-100 rounded" aria-label="上移层级" @click="moveTier(ti, -1)">▲</button>
             <button class="text-[10px] px-1 bg-gray-100 rounded" aria-label="下移层级" @click="moveTier(ti, 1)">▼</button>
             <button class="text-[10px] px-1 bg-red-50 text-red-500 rounded" aria-label="删除层级" @click="removeTier(tier)">✕</button>
@@ -1096,17 +1096,17 @@ const stateSummary = computed(() => ({
         <div>total: {{ stateSummary.total }} &nbsp; {{ stateSummary.history }}</div>
         <div>search: {{ stateSummary.search }}</div>
         <div>cache: {{ stateSummary.cache }}</div>
-        <button class="mt-1.5 px-2 py-1 rounded bg-gray-700 text-gray-100" @click="forgetEverything">
+        <button class="mt-1 px-2 py-1 rounded bg-gray-700 text-gray-100" @click="forgetEverything">
           忘掉全部记忆
         </button>
       </div>
     </main>
 
     <!-- ===== PART 3 · 按钮区（导出是第一大按钮，PRD §3） ===== -->
-    <div class="shrink-0 bg-white border-t border-gray-200 px-2 pt-1.5 pb-1.5 flex flex-col gap-1.5" data-block="actions">
+    <div class="shrink-0 bg-white border-t border-gray-200 px-2 pt-2 pb-2 flex flex-col gap-2" data-block="actions">
       <!-- 导出设置：折叠时只占一行，并直接把当前的导出效果写在摘要里 -->
       <button
-        class="w-full flex items-center gap-1.5 px-2 py-1.5 rounded-lg bg-gray-50 border border-gray-200 text-left"
+        class="w-full flex items-center gap-2 px-2 py-2 rounded-lg bg-gray-50 border border-gray-200 text-left"
         @click="showExportOpts = !showExportOpts"
       >
         <span class="i-carbon-settings text-gray-500 shrink-0" />
@@ -1119,22 +1119,22 @@ const stateSummary = computed(() => ({
         />
       </button>
 
-      <div v-if="showExportOpts" class="flex flex-col gap-1.5 p-2 rounded-lg bg-gray-50 border border-gray-200">
+      <div v-if="showExportOpts" class="flex flex-col gap-2 p-2 rounded-lg bg-gray-50 border border-gray-200">
         <input
           v-model="boardTitle"
-          class="w-full px-2.5 py-1.5 rounded-md border border-gray-300 bg-white text-xs text-black outline-none focus:border-primary transition-colors"
+          class="w-full px-3 py-2 rounded-md border border-gray-300 bg-white text-xs text-black outline-none focus:border-primary transition-colors"
           placeholder="榜单标题"
           type="text"
         />
         <input
           v-model="boardAuthor"
-          class="w-full px-2.5 py-1.5 rounded-md border border-gray-300 bg-white text-xs text-black outline-none focus:border-primary transition-colors"
+          class="w-full px-3 py-2 rounded-md border border-gray-300 bg-white text-xs text-black outline-none focus:border-primary transition-colors"
           placeholder="排表人（留空则不显示）"
           type="text"
         />
-        <div class="flex items-center gap-1.5">
+        <div class="flex items-center gap-2">
           <button
-            class="flex-1 flex items-center justify-center gap-1 text-xs px-2 py-1.5 rounded-md border bg-white"
+            class="flex-1 flex items-center justify-center gap-1 text-xs px-2 py-2 rounded-md border bg-white"
             :class="showItemNames ? 'border-primary text-primary' : 'border-gray-300 text-gray-500'"
             @click="showItemNames = !showItemNames"
           >
@@ -1142,7 +1142,7 @@ const stateSummary = computed(() => ({
             显示名字
           </button>
           <button
-            class="flex-1 flex items-center justify-center gap-1 text-xs px-2 py-1.5 rounded-md border bg-white"
+            class="flex-1 flex items-center justify-center gap-1 text-xs px-2 py-2 rounded-md border bg-white"
             :class="showQrCode ? 'border-primary text-primary' : 'border-gray-300 text-gray-500'"
             @click="showQrCode = !showQrCode"
           >
@@ -1152,21 +1152,21 @@ const stateSummary = computed(() => ({
         </div>
       </div>
 
-      <button class="btn-primary w-full py-2.5 text-sm" :disabled="exporting" @click="exportBoard">
+      <button class="btn-primary w-full py-3 text-sm" :disabled="exporting" @click="exportBoard">
         <span :class="exporting ? 'i-carbon-circle-dash animate-spin' : 'i-carbon-download'" />
         {{ exporting ? '正在合成图片…' : '导出图片' }}
       </button>
-      <div class="flex items-center gap-1.5">
-        <button class="btn-outline-gray text-xs px-2 py-1.5" :class="editMode ? 'ring-2 ring-primary' : ''" @click="editMode = !editMode">层级编辑</button>
-        <button class="btn-outline-gray text-xs px-2 py-1.5" :class="!undoStack.length ? 'opacity-40' : ''" @click="undo">撤销{{ undoStack.length ? ` ${undoStack.length}` : '' }}</button>
-        <button class="btn-outline-gray text-xs px-2 py-1.5" :class="!redoStack.length ? 'opacity-40' : ''" @click="redo">重做{{ redoStack.length ? ` ${redoStack.length}` : '' }}</button>
-        <button class="btn-outline-gray text-xs px-2 py-1.5" @click="resetAll">重置</button>
-        <button class="btn-outline-gray text-xs px-2 py-1.5 ml-auto" @click="showState = !showState">{{ showState ? '藏状态' : '看状态' }}</button>
+      <div class="flex items-center gap-2">
+        <button class="btn-outline-gray text-xs px-2 py-2" :class="editMode ? 'ring-2 ring-primary' : ''" @click="editMode = !editMode">层级编辑</button>
+        <button class="btn-outline-gray text-xs px-2 py-2" :class="!undoStack.length ? 'opacity-40' : ''" @click="undo">撤销{{ undoStack.length ? ` ${undoStack.length}` : '' }}</button>
+        <button class="btn-outline-gray text-xs px-2 py-2" :class="!redoStack.length ? 'opacity-40' : ''" @click="redo">重做{{ redoStack.length ? ` ${redoStack.length}` : '' }}</button>
+        <button class="btn-outline-gray text-xs px-2 py-2" @click="resetAll">重置</button>
+        <button class="btn-outline-gray text-xs px-2 py-2 ml-auto" @click="showState = !showState">{{ showState ? '藏状态' : '看状态' }}</button>
       </div>
     </div>
 
     <!-- ===== PART 4 · 原型提示条 ===== -->
-    <div class="shrink-0 bg-gray-900 px-2 py-1.5" data-block="tipbar">
+    <div class="shrink-0 bg-gray-900 px-2 py-2" data-block="tipbar">
       <div class="flex items-center gap-2">
         <p class="text-[10px] text-gray-300 leading-tight flex-1">
           点任意层里的 <span class="text-primary font-bold">虚线 ＋</span> → 弹框搜索/筛选/排序 → 多选 → 「添加」
@@ -1221,12 +1221,12 @@ const stateSummary = computed(() => ({
           之前要换层必须关掉弹框 → 点另一层的虚线＋ → 再搜一遍，
           同一个词要搜两次才能放进两层 —— 这是「操作逻辑不对」最直观的地方。
         -->
-        <div class="shrink-0 bg-white px-2 py-1.5 flex items-center gap-1.5 overflow-x-auto border-b border-gray-100" data-block="picker-targets">
+        <div class="shrink-0 bg-white px-2 py-2 flex items-center gap-2 overflow-x-auto border-b border-gray-100" data-block="picker-targets">
           <span class="text-[10px] text-gray-400 shrink-0">加到</span>
           <button
             v-for="t in tiers"
             :key="t.key"
-            class="shrink-0 text-[11px] font-bold rounded-full px-2.5 py-1 border"
+            class="shrink-0 text-[11px] font-bold rounded-full px-3 py-1 border"
             :class="dialogTierKey === t.key ? 'text-white border-transparent' : 'text-gray-600 border-gray-200 bg-gray-50'"
             :style="dialogTierKey === t.key ? { backgroundColor: t.color } : undefined"
             @click="dialogTierKey = t.key"
@@ -1234,19 +1234,19 @@ const stateSummary = computed(() => ({
         </div>
 
         <!-- 类型 tab -->
-        <div class="shrink-0 bg-white px-2 py-1.5 flex gap-1.5 overflow-x-auto border-b border-gray-100">
+        <div class="shrink-0 bg-white px-2 py-2 flex gap-2 overflow-x-auto border-b border-gray-100">
           <button
             v-for="t in KIND_TABS"
             :key="t.key"
-            class="shrink-0 text-xs font-bold rounded-full px-3 py-1.5"
+            class="shrink-0 text-xs font-bold rounded-full px-3 py-2"
             :class="kind === t.key ? 'bg-primary text-white' : 'bg-gray-100 text-gray-600'"
             @click="setKind(t.key)"
           >{{ t.label }}</button>
         </div>
 
         <!-- 搜索 + 筛选入口（筛选条件收进面板，结果区不再被压掉一半） -->
-        <div class="shrink-0 bg-white px-2 py-2 flex flex-col gap-1.5 border-b border-gray-100" data-block="picker-search">
-          <div class="flex gap-1.5">
+        <div class="shrink-0 bg-white px-2 py-2 flex flex-col gap-2 border-b border-gray-100" data-block="picker-search">
+          <div class="flex gap-2">
             <input
               v-model="keyword"
               class="input-std flex-1 py-2"
@@ -1256,9 +1256,9 @@ const stateSummary = computed(() => ({
             <button class="btn-primary text-xs px-3" @click="runSearch({ force: true })">搜索</button>
           </div>
 
-          <div class="flex items-center gap-1.5 min-w-0">
+          <div class="flex items-center gap-2 min-w-0">
             <button
-              class="shrink-0 flex items-center gap-1 text-[11px] font-bold rounded px-2.5 py-1 border"
+              class="shrink-0 flex items-center gap-1 text-[11px] font-bold rounded px-3 py-1 border"
               :class="activeFilterCount ? 'border-primary text-primary bg-white' : 'border-gray-200 text-gray-600 bg-gray-50'"
               @click="filterSheetOpen = true"
             ><span class="i-carbon-filter" />筛选<span v-if="activeFilterCount">（{{ activeFilterCount }}）</span></button>
@@ -1285,7 +1285,7 @@ const stateSummary = computed(() => ({
           style="-webkit-overflow-scrolling: touch; overscroll-behavior: contain"
           @scroll.passive="onResultsScroll"
         >
-          <div v-if="!loading && rawResults.length" class="text-[10px] text-gray-400 pb-1.5">
+          <div v-if="!loading && rawResults.length" class="text-[10px] text-gray-400 pb-1">
             已加载 {{ rawResults.length }} 条<span v-if="totalCount"> / 共 {{ totalCount }} 条</span>
             <span v-if="rawResults.length !== results.length" class="text-gray-300">
               （筛选后显示 {{ results.length }} 条）
@@ -1310,7 +1310,7 @@ const stateSummary = computed(() => ({
               <img :src="imgSrc(it.image, 400)" class="w-full aspect-[2/3] object-cover object-top bg-gray-100" loading="lazy" />
               <div class="p-1">
                 <div class="text-[10px] font-bold leading-tight line-clamp-2">{{ it.name }}</div>
-                <div class="text-[9px] text-gray-400 leading-tight mt-0.5 flex gap-1">
+                <div class="text-[9px] text-gray-400 leading-tight mt-1 flex gap-1">
                   <span v-if="it.score" class="text-amber-600 font-bold">{{ it.score.toFixed(1) }}</span>
                   <span v-if="it.date">{{ it.date.slice(0, 4) }}</span>
                   <span v-if="it.platform">{{ it.platform }}</span>
@@ -1320,7 +1320,7 @@ const stateSummary = computed(() => ({
               <!-- 已经在榜上的，直接标出在哪一层：不然只能选完点添加、再被 toast 告知「已经在里了」，白操作一次 -->
               <div
                 v-if="placedByUid.get(it.uid)"
-                class="absolute top-1 left-1 max-w-[74px] truncate rounded px-1 py-0.5 text-[9px] font-bold text-white"
+                class="absolute top-1 left-1 max-w-[74px] truncate rounded px-1 py-1 text-[9px] font-bold text-white"
                 :style="{ backgroundColor: placedByUid.get(it.uid)?.color }"
               >{{ placedByUid.get(it.uid)?.name }}</div>
             </button>
@@ -1353,14 +1353,14 @@ const stateSummary = computed(() => ({
               <button class="ml-auto text-gray-400 text-xl leading-none px-1" aria-label="关闭" @click="filterSheetOpen = false">×</button>
             </div>
 
-            <div class="flex-1 min-h-0 overflow-y-auto p-3 flex flex-col gap-3.5">
+            <div class="flex-1 min-h-0 overflow-y-auto p-3 flex flex-col gap-3">
               <div>
-                <div class="text-[10px] text-gray-400 mb-1.5">排序</div>
-                <div class="flex flex-wrap gap-1.5">
+                <div class="text-[10px] text-gray-400 mb-1">排序</div>
+                <div class="flex flex-wrap gap-2">
                   <button
                     v-for="s in availableSorts"
                     :key="s.key"
-                    class="text-[11px] font-bold rounded px-2.5 py-1.5"
+                    class="text-[11px] font-bold rounded px-3 py-2"
                     :class="sort === s.key ? 'bg-gray-800 text-white' : 'bg-gray-100 text-gray-600'"
                     @click="sort = s.key; runSearch()"
                   >{{ s.label }}</button>
@@ -1368,12 +1368,12 @@ const stateSummary = computed(() => ({
               </div>
 
               <div v-if="isSubject">
-                <div class="text-[10px] text-gray-400 mb-1.5">年份</div>
-                <div class="flex flex-wrap gap-1.5">
+                <div class="text-[10px] text-gray-400 mb-1">年份</div>
+                <div class="flex flex-wrap gap-2">
                   <button
                     v-for="y in YEAR_FILTERS"
                     :key="y.key"
-                    class="text-[11px] font-bold rounded px-2.5 py-1.5"
+                    class="text-[11px] font-bold rounded px-3 py-2"
                     :class="yearKey === y.key ? 'bg-gray-800 text-white' : 'bg-gray-100 text-gray-600'"
                     @click="yearKey = y.key; runSearch()"
                   >{{ y.label }}</button>
@@ -1382,9 +1382,9 @@ const stateSummary = computed(() => ({
 
               <!-- 「名次」单独一组：它和年份是两个维度，之前挤在同一行很容易看错 -->
               <div v-if="isSubject">
-                <div class="text-[10px] text-gray-400 mb-1.5">名次</div>
+                <div class="text-[10px] text-gray-400 mb-1">名次</div>
                 <button
-                  class="text-[11px] font-bold rounded px-2.5 py-1.5"
+                  class="text-[11px] font-bold rounded px-3 py-2"
                   :class="rankedOnly ? 'bg-gray-800 text-white' : 'bg-gray-100 text-gray-600'"
                   @click="rankedOnly = !rankedOnly; runSearch()"
                 >只要有名次</button>
@@ -1395,17 +1395,17 @@ const stateSummary = computed(() => ({
                 否则换关键词后这一组会整组消失，而筛选仍在生效 —— 结果为空却说不出原因。
               -->
               <div v-if="platformOptions.length > 1 || platformFilter">
-                <div class="text-[10px] text-gray-400 mb-1.5">平台</div>
-                <div class="flex flex-wrap gap-1.5">
+                <div class="text-[10px] text-gray-400 mb-1">平台</div>
+                <div class="flex flex-wrap gap-2">
                   <button
-                    class="text-[11px] font-bold rounded px-2.5 py-1.5"
+                    class="text-[11px] font-bold rounded px-3 py-2"
                     :class="!platformFilter ? 'bg-gray-800 text-white' : 'bg-gray-100 text-gray-600'"
                     @click="platformFilter = ''"
                   >全部</button>
                   <button
                     v-for="p in platformOptions"
                     :key="p"
-                    class="text-[11px] font-bold rounded px-2.5 py-1.5"
+                    class="text-[11px] font-bold rounded px-3 py-2"
                     :class="platformFilter === p ? 'bg-gray-800 text-white' : 'bg-gray-100 text-gray-600'"
                     @click="platformFilter = p"
                   >{{ p }}</button>
@@ -1430,7 +1430,7 @@ const stateSummary = computed(() => ({
         -->
         <div
           v-if="hasMore || loadingMore"
-          class="shrink-0 bg-white border-t border-gray-100 px-3 py-1.5 flex items-center gap-2"
+          class="shrink-0 bg-white border-t border-gray-100 px-3 py-2 flex items-center gap-2"
         >
           <span class="text-[10px] text-gray-400 flex-1">
             已加载 {{ rawResults.length }} 条<span v-if="totalCount"> / 共 {{ totalCount }} 条</span>
@@ -1448,7 +1448,7 @@ const stateSummary = computed(() => ({
             已选 <b class="text-primary text-base">{{ selectedItems.length }}</b> 个
           </span>
           <button
-            class="btn-primary flex-1 py-2.5 text-sm"
+            class="btn-primary flex-1 py-3 text-sm"
             :disabled="!selectedItems.length"
             :class="!selectedItems.length ? 'opacity-40' : ''"
             @click="commitToTier"
