@@ -53,7 +53,7 @@ function findButton(wrapper: VueWrapper, text: string) {
 
 /** 打开第一层的添加面板，选中一个条目并提交 —— 走的是真实的批量添加路径 */
 async function addOneItem(wrapper: VueWrapper) {
-    const addEntry = findButton(wrapper, '＋添加')
+    const addEntry = findButton(wrapper, '＋')
     expect(addEntry, '第一层的虚线＋入口应该在').toBeTruthy()
     await addEntry!.trigger('click')
     await waitFor(() => wrapper.findAll('.grid button').length > 0)

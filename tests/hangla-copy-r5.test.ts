@@ -215,7 +215,7 @@ describe('/hangla R5 每区块辅助文字 ≤1 行', () => {
         snapshot() // 导出设置展开（多了一个占位符，不是辅助文字）
 
         // 挑错器：有结果
-        await findButton(w, '＋添加')!.trigger('click')
+        await findButton(w, '＋')!.trigger('click')
         await waitFor(() => w.findAll('.grid button').length > 0)
         snapshot()
 
@@ -253,7 +253,7 @@ describe('/hangla R5 每区块辅助文字 ≤1 行', () => {
 
     it('空状态只有 1 句，且不再是两句黏在一起', async () => {
         const w = await mountPage(emptyPage)
-        await findButton(w, '＋添加')!.trigger('click')
+        await findButton(w, '＋')!.trigger('click')
         await waitFor(() => !!blockOf(w, 'picker-empty'))
 
         const empty = blockOf(w, 'picker-empty')!
@@ -277,7 +277,7 @@ describe('/hangla R5 每区块辅助文字 ≤1 行', () => {
 
     it('必需信息（数量/状态）没有被一起削掉', async () => {
         const w = await mountPage()
-        await findButton(w, '＋添加')!.trigger('click')
+        await findButton(w, '＋')!.trigger('click')
         await waitFor(() => w.findAll('.grid button').length > 0)
         const text = norm(w.text())
         expect(text).toContain('已加载 N 条')

@@ -138,7 +138,7 @@ describe('/hangla R3 标题下无复述说明', () => {
         collect() // 导出设置展开
 
         // 挑错器：有结果
-        await findButton(w, '＋添加')!.trigger('click')
+        await findButton(w, '＋')!.trigger('click')
         await waitFor(() => w.findAll('.grid button').length > 0)
         collect()
 
@@ -166,7 +166,7 @@ describe('/hangla R3 标题下无复述说明', () => {
 
     it('区块标题旁边没有第二句说明（标题栏只剩标题＋关闭）', async () => {
         const w = await mountPage()
-        await findButton(w, '＋添加')!.trigger('click')
+        await findButton(w, '＋')!.trigger('click')
         await waitFor(() => w.findAll('.grid button').length > 0)
         await w.findAll('button').find((b) => b.text().startsWith('筛选'))!.trigger('click')
         await waitFor(() => w.text().includes('清空全部'))

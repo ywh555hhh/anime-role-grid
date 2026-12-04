@@ -1055,6 +1055,7 @@ const stateSummary = computed(() => ({
             <button
               v-if="editMode"
               class="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-red-500 text-white text-[9px] leading-none"
+              aria-label="移除物品"
               @click.stop="removeItem(tier, it.uid)"
             >✕</button>
           </div>
@@ -1063,10 +1064,10 @@ const stateSummary = computed(() => ({
           <button
             class="shrink-0 w-12 h-12 rounded border-2 border-dashed flex flex-col items-center justify-center transition-colors"
             :class="editMode ? 'border-gray-200 text-gray-300' : 'border-gray-400 text-gray-500 active:bg-pink-50 active:border-primary active:text-primary'"
+            aria-label="添加"
             @click.stop="openDialog(tier.key)"
           >
             <span class="text-lg leading-none font-bold">＋</span>
-            <span class="text-[8px] leading-none mt-0.5">添加</span>
           </button>
         </VueDraggable>
 
@@ -1079,9 +1080,9 @@ const stateSummary = computed(() => ({
             @input="recolorTier(tier, ($event.target as HTMLInputElement).value)"
           />
           <div class="flex gap-0.5">
-            <button class="text-[10px] px-1 bg-gray-100 rounded" @click="moveTier(ti, -1)">▲</button>
-            <button class="text-[10px] px-1 bg-gray-100 rounded" @click="moveTier(ti, 1)">▼</button>
-            <button class="text-[10px] px-1 bg-red-50 text-red-500 rounded" @click="removeTier(tier)">✕</button>
+            <button class="text-[10px] px-1 bg-gray-100 rounded" aria-label="上移层级" @click="moveTier(ti, -1)">▲</button>
+            <button class="text-[10px] px-1 bg-gray-100 rounded" aria-label="下移层级" @click="moveTier(ti, 1)">▼</button>
+            <button class="text-[10px] px-1 bg-red-50 text-red-500 rounded" aria-label="删除层级" @click="removeTier(tier)">✕</button>
           </div>
         </div>
       </div>
@@ -1212,7 +1213,7 @@ const stateSummary = computed(() => ({
         <!-- 顶栏 -->
         <div class="shrink-0 bg-white px-3 pt-2 flex items-center gap-2" data-block="picker-head">
           <span class="text-sm font-black">加进榜里</span>
-          <button class="ml-auto text-gray-400 text-xl leading-none px-1" @click="closeDialog">×</button>
+          <button class="ml-auto text-gray-400 text-xl leading-none px-1" aria-label="关闭" @click="closeDialog">×</button>
         </div>
 
         <!--
@@ -1349,7 +1350,7 @@ const stateSummary = computed(() => ({
           <div class="bg-white rounded-t-2xl max-h-[78%] flex flex-col" data-block="filter-sheet" @click.stop>
             <div class="shrink-0 px-3 py-2 border-b border-gray-100 flex items-center">
               <span class="text-sm font-bold">筛选</span>
-              <button class="ml-auto text-gray-400 text-xl leading-none px-1" @click="filterSheetOpen = false">×</button>
+              <button class="ml-auto text-gray-400 text-xl leading-none px-1" aria-label="关闭" @click="filterSheetOpen = false">×</button>
             </div>
 
             <div class="flex-1 min-h-0 overflow-y-auto p-3 flex flex-col gap-3.5">

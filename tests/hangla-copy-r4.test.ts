@@ -87,7 +87,7 @@ describe('/hangla R4 禁用句式', () => {
         assertNoBanned('首屏')
 
         // 打开挑错器，把结果区和列表末尾那一行也渲染出来
-        const addEntry = findButton(wrapper, '＋添加')
+        const addEntry = findButton(wrapper, '＋')
         expect(addEntry, '第一层的虚线＋入口应该在').toBeTruthy()
         await addEntry!.trigger('click')
         await waitFor(() => wrapper!.findAll('.grid button').length > 0)

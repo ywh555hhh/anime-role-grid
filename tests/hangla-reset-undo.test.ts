@@ -70,7 +70,7 @@ describe('/hangla 重置可撤销', () => {
             global: { stubs: { teleport: true, VueDraggable: { template: '<div><slot /></div>' } } },
         })
         // ---- 排一张非默认的榜：打开第一层的添加面板，选中一个条目加进去 ----
-        const addEntry = findButton(wrapper, '＋添加')
+        const addEntry = findButton(wrapper, '＋')
         expect(addEntry, '第一层的虚线＋入口应该在').toBeTruthy()
         await addEntry!.trigger('click')
         await waitFor(() => wrapper!.findAll('.grid button').length > 0)
