@@ -219,6 +219,45 @@ describe('/api/search 限流', () => {
         expect(fetchCalls).toHaveLength(SEARCH_RATE_LIMIT.perIpPerMinute)
     })
 
+    it('429 日志只留限流事件与 requestId，不写请求 IP 明文（v4 / v6）', async () => {
+        // 明文 IP 和同一时间窗的 D1 行（user_hash/device_type）对照，等于把人重新指出来。
+        const handler = await loadHandler()
+        const { SEARCH_RATE_LIMIT } = await import('../functions/api/search')
+        const ips = ['203.0.113.10', '2001:db8::10']
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+        try {
+            for (const ip of ips) {
+                for (let i = 0; i < SEARCH_RATE_LIMIT.perIpPerMinute; i++) {
+                    const res = await handler(
+                        makeContext(makeRequest({ keyword: `log-${ip}-${i}` }, { ip })) as never,
+                    )
+                    expect(res.status).toBe(200)
+                }
+                const res = await handler(
+                    makeContext(makeRequest({ keyword: `over-${ip}` }, { ip })) as never,
+                )
+                expect(res.status).toBe(429)
+            }
+        } catch (err) {
+            warn.mockRestore()
+            throw err
+        }
+
+        // 先读取再 restore：mockRestore 会清掉 mock.calls
+        const lines = warn.mock.calls
+            .map((call) => call.map(String).join(' '))
+            .filter((line) => line.includes('rate limited'))
+        warn.mockRestore()
+        expect(lines).toHaveLength(ips.length)
+        for (const line of lines) {
+            expect(line).toContain('requestId=')
+            expect(line).not.toContain('ip=')
+            for (const ip of ips) expect(line).not.toContain(ip)
+            expect(line).not.toMatch(/\b\d{1,3}(?:\.\d{1,3}){3}\b/)
+            expect(line.toLowerCase()).not.toContain('2001:db8')
+        }
+    })
+
     it('缓存命中不消耗配额：同一关键词反复请求仍是 200', async () => {
         const handler = await loadHandler()
         const { SEARCH_RATE_LIMIT } = await import('../functions/api/search')

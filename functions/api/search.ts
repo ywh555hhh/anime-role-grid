@@ -327,7 +327,10 @@ export const onRequestPost = async (context: any) => {
             // 只有真正回源才消耗 token，所以限流也放在这里：缓存命中不限流。
             const ip = request.headers.get('CF-Connecting-IP') || '0.0.0.0'
             if (!takeRateLimit(ip, Date.now())) {
-                console.warn(`[Search] rate limited ip=${ip}`)
+                // 与 /api/save 同一条隐私规则：日志不写明文 IP（会和 D1 里同一时间窗的
+                // user_hash 重新关联），只留限流事件 + requestId。
+                const requestId = crypto.randomUUID()
+                console.warn(`[Search] rate limited requestId=${requestId}`)
                 return jsonError(429, 'Too Many Requests', {
                     'Retry-After': String(Math.ceil(SEARCH_RATE_LIMIT.windowMs / 1000)),
                     'Cache-Control': 'no-store',

@@ -18,7 +18,7 @@
  *
  * 用 node 环境：服务端模块依赖 `crypto.subtle` 与 Web Streams。
  */
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { SAVE_RATE_LIMIT, onRequestPost as saveHandler } from '../functions/api/save'
 
 // ---------------------------------------------------------------- 桩
@@ -420,5 +420,42 @@ describe('/api/save 限流', () => {
         expect(res.status).toBe(429)
         expect(res.headers.get('Retry-After')).toBe('3600')
         expect(writesOf(db)).toHaveLength(writesBefore)
+    })
+
+    it('429 日志只留限流事件与 requestId，不写请求 IP 明文（v4 / v6）', async () => {
+        // 明文 IP + 同一时间窗的 D1 行（user_hash/device_type）足以把「谁」重新关联出来。
+        const ips = ['203.0.113.9', '2001:db8::9']
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+        try {
+            for (const ip of ips) {
+                const request = () =>
+                    makeRequest({
+                        body: jsonBody({ templateId: 'classic', items: [] }),
+                        headers: { 'CF-Connecting-IP': ip },
+                    })
+                for (let i = 0; i < SAVE_RATE_LIMIT.perIpPerHour; i++) {
+                    expect((await post(request(), db.env)).status).toBe(200)
+                }
+                expect((await post(request(), db.env)).status).toBe(429)
+            }
+        } catch (err) {
+            warn.mockRestore()
+            throw err
+        }
+
+        // 先读取再 restore：mockRestore 会清掉 mock.calls
+        const lines = warn.mock.calls
+            .map((call) => call.map(String).join(' '))
+            .filter((line) => line.includes('rate limited'))
+        warn.mockRestore()
+        expect(lines).toHaveLength(ips.length)
+        for (const line of lines) {
+            expect(line).toContain('requestId=')
+            expect(line).not.toContain('ip=')
+            for (const ip of ips) expect(line).not.toContain(ip)
+            // 防止换成别的形式回写：IPv4 字面量与 v6 前缀都不能出现
+            expect(line).not.toMatch(/\b\d{1,3}(?:\.\d{1,3}){3}\b/)
+            expect(line.toLowerCase()).not.toContain('2001:db8')
+        }
     })
 })

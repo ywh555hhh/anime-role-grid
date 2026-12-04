@@ -337,7 +337,11 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
 
         // 2. 限流：放在格式校验之后、任何 D1 访问之前
         if (!takeSaveQuota(ip, Date.now())) {
-            console.warn(`[Save] rate limited ip=${ip}`);
+            // 隐私：日志不能写明文 IP。429 与同一时间窗内 D1 里的 user_hash、device_type
+            // 放在一起看，等于把刚去掉的「谁」重新引回来（IPv6 更是整段前缀）。
+            // 只留限流事件 + requestId，排障时按 requestId 对账。
+            const requestId = crypto.randomUUID();
+            console.warn(`[Save] rate limited requestId=${requestId}`);
             return jsonResponse(
                 429,
                 { error: 'Too Many Requests' },
