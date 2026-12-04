@@ -1333,7 +1333,10 @@ const stateSummary = computed(() => ({
               <img :src="imgSrc(it.image, 400)" class="w-full aspect-[2/3] object-cover object-top bg-gray-100" loading="lazy" />
               <div class="p-1">
                 <div class="text-[10px] font-bold leading-tight line-clamp-2">{{ it.name }}</div>
-                <div class="text-[9px] text-gray-400 leading-tight mt-1 flex gap-1">
+                <!-- 元信息行（评分/年份/平台）：三个字段一个都没有时就整行不渲染。
+                     本地回落池没有 score/date/platform，原来这一行是 0 高但仍带 mt-1，
+                     卡片说明区变成「上 4 下 8」，名字看着偏上 4px。 -->
+                <div v-if="it.score || it.date || it.platform" class="text-[9px] text-gray-400 leading-tight mt-1 flex gap-1">
                   <span v-if="it.score" class="text-amber-600 font-bold">{{ it.score.toFixed(1) }}</span>
                   <span v-if="it.date">{{ it.date.slice(0, 4) }}</span>
                   <span v-if="it.platform">{{ it.platform }}</span>
