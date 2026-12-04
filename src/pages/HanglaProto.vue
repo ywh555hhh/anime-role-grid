@@ -1308,7 +1308,11 @@ const stateSummary = computed(() => ({
           style="-webkit-overflow-scrolling: touch; overscroll-behavior: contain"
           @scroll.passive="onResultsScroll"
         >
-          <div v-if="!loading && rawResults.length" class="text-[10px] text-gray-400 pb-1">
+          <!-- 计数行与下方卡片之间留 8（原来是 4，`pb-1`）：
+               它上方是容器给的 8，下方只给 4 就成了全页唯一一处半档内边距；
+               更实在的代价是选中卡片的 2px 选中环画在边框盒**外**，4px 的缝里塞掉 2px，
+               环的上沿正好压在这行文字的留白里（实测 300 的行盒底 / 302 的环顶）。 -->
+          <div v-if="!loading && rawResults.length" class="text-[10px] text-gray-400 pb-2">
             已加载 {{ rawResults.length }} 条<span v-if="totalCount"> / 共 {{ totalCount }} 条</span>
             <span v-if="rawResults.length !== results.length" class="text-gray-300">
               （筛选后显示 {{ results.length }} 条）
