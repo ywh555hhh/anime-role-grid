@@ -8,11 +8,12 @@
  * 同一个 key 的第二次请求返回第一次的 id，不再写库。
  *
  * 这个文件守住：
- *   1. 同 key 两次请求 → 都 200、同 id、saves 只一行、items 只写一批
+ *   1. 同 key + 同内容两次请求 → 都 200、同 id、saves 只一行、items 只写一批
  *   2. 不带 key（旧客户端）→ 行为不变，两次就是两行
  *   3. key 格式非法 → 400，一次 D1 写入都没有
  *   4. 同 key 换模板 → 409（不能把 A 的 id 当成 B 的结果）
- *   5. 并发竞态：存在性查询漏看、batch 撞唯一索引 → 返回先落库的 id 而不是 500
+ *   5. 同 key 但内容变了 → 409，且不返回第一条的 id（否则界面以为改动已保存）
+ *   6. 并发竞态：存在性查询漏看、batch 撞唯一索引 → 同内容返回先落库的 id、不同内容 409
  *
  * 用最小 FakeDb（内存 Map）模拟 D1，不连真库。
  */
@@ -29,6 +30,7 @@ interface DbCall {
 interface SaveRow {
     id: string
     template_id: string
+    content_hash: string | null
 }
 
 class FakeDb {
@@ -70,12 +72,13 @@ class FakeDb {
         if (insertSave) {
             const [id, templateId] = insertSave.binds as [string, string]
             const key = insertSave.binds[6] as string | null
+            const contentHash = insertSave.binds[7] as string | null
             if (key && this.keys.includes(key)) {
                 // 整个 batch 是事务：抛错后 items 也不会写进去
                 throw new Error('D1_ERROR: UNIQUE constraint failed: saves.idempotency_key: SQLITE_CONSTRAINT')
             }
             this.keys.push(key)
-            this.saves.push({ id: String(id), template_id: templateId })
+            this.saves.push({ id: String(id), template_id: templateId, content_hash: contentHash })
         }
         this.batches.push(statements)
     }
@@ -94,14 +97,21 @@ const ctxFor = (request: Request, env: unknown) =>
         data: {},
     }) as never
 
-const post = (env: unknown, headers: Record<string, string> = {}, templateId = 'classic') => {
+const post = (
+    env: unknown,
+    headers: Record<string, string> = {},
+    templateId = 'classic',
+    overrides: { customTitle?: string; items?: unknown[] } = {},
+) => {
     const request = new Request('https://oshigrid.me/api/save', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.7', ...headers },
         body: JSON.stringify({
             templateId,
-            customTitle: '幂等测试',
-            items: [{ character: { name: '角色 A', image: 'https://lain.bgm.tv/pic/crt/l/a.jpg' } }],
+            customTitle: overrides.customTitle ?? '幂等测试',
+            items: overrides.items ?? [
+                { character: { name: '角色 A', image: 'https://lain.bgm.tv/pic/crt/l/a.jpg' } },
+            ],
         }),
     })
     return saveHandler(ctxFor(request, makeEnv(env)))
@@ -154,6 +164,43 @@ describe('/api/save 幂等键', () => {
         expect(db.saves).toHaveLength(1)
     })
 
+    it('同 key、不同 items → 409，且不返回第一条的 id', async () => {
+        const first = (await (await post(db, { 'Idempotency-Key': KEY })).json()) as { id: string }
+
+        const res = await post(db, { 'Idempotency-Key': KEY }, 'classic', {
+            items: [{ character: { name: '角色 B（改了）', image: 'https://lain.bgm.tv/pic/crt/l/b.jpg' } }],
+        })
+        expect(res.status).toBe(409)
+        const body = (await res.json()) as Record<string, unknown>
+        expect(body.id).toBeUndefined()
+        expect(JSON.stringify(body)).not.toContain(first.id)
+        // 新内容没有被写成第二行（由客户端换 key 后重发，而不是服务端默默丢弃）
+        expect(db.saves).toHaveLength(1)
+    })
+
+    it('同 key、只改 customTitle → 409（标题也是存档内容）', async () => {
+        expect((await post(db, { 'Idempotency-Key': KEY })).status).toBe(200)
+        const res = await post(db, { 'Idempotency-Key': KEY }, 'classic', { customTitle: '改过的标题' })
+        expect(res.status).toBe(409)
+        expect(db.saves).toHaveLength(1)
+    })
+
+    it('同一内容、字段顺序不同 → 仍视为相同内容（指纹是规范化的）', async () => {
+        const a = await post(db, { 'Idempotency-Key': KEY }, 'classic', {
+            items: [{ character: { name: '角色 A', image: 'https://lain.bgm.tv/pic/crt/l/a.jpg' } }],
+        })
+        expect(a.status).toBe(200)
+
+        // 同一份内容，但 character 内部键顺序与上一请求不同
+        const b = await post(db, { 'Idempotency-Key': KEY }, 'classic', {
+            items: [{ character: { image: 'https://lain.bgm.tv/pic/crt/l/a.jpg', name: '角色 A' } }],
+        })
+        expect(b.status).toBe(200)
+        const body = (await b.json()) as { duplicate?: boolean }
+        expect(body.duplicate).toBe(true)
+        expect(db.saves).toHaveLength(1)
+    })
+
     it('并发竞态：存在性查询漏看、batch 撞唯一索引 → 返回先落库的 id 而不是 500', async () => {
         const first = (await (await post(db, { 'Idempotency-Key': KEY })).json()) as { id: string }
 
@@ -163,6 +210,19 @@ describe('/api/save 幂等键', () => {
         const body = (await res.json()) as { id: string; duplicate?: boolean }
         expect(body.id).toBe(first.id)
         expect(body.duplicate).toBe(true)
+        expect(db.saves).toHaveLength(1)
+    })
+
+    it('并发竞态 + 内容不同 → 409，不把先落库的 id 当成这次的结果', async () => {
+        await post(db, { 'Idempotency-Key': KEY })
+
+        db.blindOnce(KEY)
+        const res = await post(db, { 'Idempotency-Key': KEY }, 'classic', {
+            items: [{ character: { name: '角色 B（改了）', image: 'https://lain.bgm.tv/pic/crt/l/b.jpg' } }],
+        })
+        expect(res.status).toBe(409)
+        const body = (await res.json()) as Record<string, unknown>
+        expect(body.id).toBeUndefined()
         expect(db.saves).toHaveLength(1)
     })
 })

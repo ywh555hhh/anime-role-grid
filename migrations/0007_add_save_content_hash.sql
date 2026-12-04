@@ -1,0 +1,18 @@
+-- Migration number: 0007 	 2026-12-04T00:00:00.000Z
+--
+-- 目的：幂等键只能证明「是同一次提交的重试」，证明不了「内容没改」。
+--       场景：第一次 /api/save 已落库但响应丢失 → 用户改了槽位再点保存 →
+--       客户端复用旧 key → 服务端按 key 命中、返回旧 id，界面显示已保存，
+--       而新内容从未写入（静默丢数据）。
+--
+-- 设计
+--   * 加一列内容指纹（SHA-256(规范化 templateId + customTitle + items)），
+--     命中同一 key 时比对：不同就 409，绝不用旧 id 冒充成功；
+--   * 指纹只用于相等比较，不可逆、不含额外个人信息；
+--   * 历史行（0007 之前）该列为 NULL：无法证明内容相同，命中时按「不同」处理（409），
+--     宁可让客户端显式失败一次，也不静默丢弃修改；
+--   * 不需要唯一索引：content_hash 不参与查询，只随 idempotency_key 回读。
+--
+-- 注意：ALTER TABLE ADD COLUMN 在 SQLite 没有 IF NOT EXISTS，本迁移只能应用一次；
+--       wrangler 按文件名记账，正好只会执行一次（与 0006 同样的做法）。
+ALTER TABLE saves ADD COLUMN content_hash TEXT;

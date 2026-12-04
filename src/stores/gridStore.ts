@@ -3,6 +3,7 @@ import { createGlobalState, useStorage, useRefHistory } from '@vueuse/core'
 import { ref, computed } from 'vue'
 import type { GridItem, StatsResponse, GridItemCharacter } from '~/types'
 import { api } from '~/services/api'
+import { planSaveAttempt, saveContentFingerprint, type SaveAttempt } from '~/logic/save-idempotency'
 import { TEMPLATES } from '~/logic/templates'
 
 /**
@@ -208,14 +209,17 @@ export const useGridStore = createGlobalState(() => {
     }
 
     /**
-     * 尚未成功的保存尝试：key 与它所属的模板。
+     * 尚未成功的保存尝试：key 与它所属的模板 + 内容指纹。
      *
      * 为什么要留住 key：匿名保存没有登录态，网络超时后用户再点一次「保存」
-     * 服务端会当成新请求再写一行。同一个模板的重试复用同一个 key，服务端据此去重；
-     * 保存成功后清空，下一次保存换新 key（同一内容确实想存两份也允许）。
-     * 模板变了就换 key，避免把 A 的保存结果当成 B 的。
+     * 服务端会当成新请求再写一行。同一个模板、同一份内容的重试复用同一个 key，
+     * 服务端据此去重；保存成功后清空，下一次保存换新 key。
+     *
+     * 为什么要带上指纹：只按模板复用 key 时，第一次已落库但响应丢失、
+     * 用户改完内容再保存，服务端会返回旧记录，界面显示已保存而修改从未写入。
+     * 内容变了就是一次新的保存 —— 换 key，让服务端真的落库。
      */
-    let pendingSave: { templateId: string; key: string } | null = null
+    let pendingSave: SaveAttempt | null = null
 
     /**
      * Save to Cloud
@@ -224,9 +228,12 @@ export const useGridStore = createGlobalState(() => {
         const templateId = currentTemplateId.value
         if (!templateId) return
 
-        if (!pendingSave || pendingSave.templateId !== templateId) {
-            pendingSave = { templateId, key: crypto.randomUUID() }
-        }
+        const fingerprint = saveContentFingerprint({
+            templateId,
+            customTitle: currentTitle.value,
+            items: currentList.value
+        })
+        pendingSave = planSaveAttempt(pendingSave, templateId, fingerprint)
         const key = pendingSave.key
 
         await api.saveGrid({

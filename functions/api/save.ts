@@ -93,6 +93,65 @@ function clampText(value: string, max: number): string {
     return value.length > max ? value.slice(0, max) : value;
 }
 
+// ---------------------------------------------------------------- 幂等内容指纹
+
+/**
+ * 内容指纹的规范化（未摘要的明文字符串）。
+ *
+ * 为什么不直接 `JSON.stringify(validation.data)`：对象键顺序取决于解析实现，
+ * 而这里要的是「同一份存档永远得到同一个串」。所以显式列出服务端真正关心的字段，
+ * 顺序固定，可选字段统一成 `null`（缺省与显式 null 必须等价）。
+ *
+ * 采集范围 = 落库语义：`templateId`、`customTitle`、每个槽位的 label/imgUrl/
+ * character 五项。`imageId` 这类纯客户端字段不在其中（zod 本来也会剥掉）。
+ */
+function canonicalSaveContent(payload: SaveRequest): string {
+    const items = payload.items.map((item) => ({
+        label: item.label ?? null,
+        imgUrl: item.imgUrl ?? null,
+        character: item.character
+            ? {
+                name: item.character.name ?? null,
+                image: item.character.image ?? null,
+                bangumiId: item.character.bangumiId ?? null,
+                category: item.character.category ?? null,
+                subjectType: item.character.subjectType ?? null,
+            }
+            : null,
+    }));
+
+    return JSON.stringify({
+        templateId: payload.templateId,
+        customTitle: payload.customTitle ?? null,
+        items,
+    });
+}
+
+/** SHA-256(规范化内容)，十六进制小写。 */
+async function hashSaveContent(payload: SaveRequest): Promise<string> {
+    const bytes = new TextEncoder().encode(canonicalSaveContent(payload));
+    const digest = await crypto.subtle.digest('SHA-256', bytes);
+    return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/** 幂等键命中时要从 saves 里读回的字段 */
+interface SaveHit {
+    id: string;
+    template_id: string;
+    content_hash: string | null;
+}
+
+/**
+ * 命中同一幂等键时，这次提交是否和已落库的那一份内容相同。
+ *
+ * `content_hash` 为 NULL = 0007 之前写入的行（有 key、没指纹），无法证明内容相同，
+ * 按「不同」处理并返回 409。宁可让客户端显式失败一次，
+ * 也不能用旧 id 冒充「新内容已保存」。
+ */
+function isSameSaveContent(hit: SaveHit, contentHash: string): boolean {
+    return hit.content_hash !== null && hit.content_hash === contentHash;
+}
+
 // ---------------------------------------------------------------- 模板白名单
 
 /**
@@ -254,6 +313,12 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
 
         const { templateId, customTitle, items }: SaveRequest = validation.data;
 
+        // 内容指纹：同一个幂等键只对应一份内容。
+        // 光有 key 只能证明「是同一次提交的重试」，证明不了「内容没改」。
+        // 场景：第一次保存已落库但响应丢了 → 用户改了内容再点保存 → 客户端若复用旧 key，
+        // 服务端直接把旧 id 返回，界面显示已保存而新内容从未写入（静默丢数据）。
+        const contentHash = await hashSaveContent({ templateId, customTitle, items });
+
         // 幂等键：可选（旧客户端没有），有就必须合法。
         // 匿名写库没有登录态，网络超时后客户端重试会再写一条一模一样的存档；
         // 带同一个 Idempotency-Key 的重试由服务端收敛到同一行 saves。
@@ -285,16 +350,22 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
 
         // 3. 幂等：同一个 key 已经落过库就直接返回原来的 id（不再写一行）。
         //    必须放在限流之后，保证匿名请求不能靠重复 key 绕过限流去打 D1。
+        //    命中后还要比对内容指纹：同 key 不同内容一律 409，绝不把旧 id 当成功返回。
         if (idempotencyKey) {
             const existing = await env.DB.prepare(
-                'SELECT id, template_id FROM saves WHERE idempotency_key = ?'
+                'SELECT id, template_id, content_hash FROM saves WHERE idempotency_key = ?'
             )
                 .bind(idempotencyKey)
-                .first<{ id: string; template_id: string }>();
+                .first<SaveHit>();
             if (existing) {
                 if (existing.template_id !== templateId) {
                     // key 被复用到另一份存档：拒绝，避免把 A 的 id 当 B 的结果返回
                     return jsonResponse(409, { error: 'Idempotency-Key reused for a different template' });
+                }
+                if (!isSameSaveContent(existing, contentHash)) {
+                    // 内容变了（或旧行没有指纹、无法证明相同）：让客户端显式失败，
+                    // 而不是回答 200 让界面以为新内容已经保存。
+                    return jsonResponse(409, { error: 'Idempotency-Key reused for different content' });
                 }
                 return jsonResponse(200, { success: true, id: existing.id, duplicate: true });
             }
@@ -323,7 +394,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         // Insert Main Record with Analytics Data
         statements.push(
             env.DB.prepare(
-                'INSERT INTO saves (id, template_id, custom_title, user_hash, device_type, referer, idempotency_key) VALUES (?, ?, ?, ?, ?, ?, ?)'
+                'INSERT INTO saves (id, template_id, custom_title, user_hash, device_type, referer, idempotency_key, content_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
             ).bind(
                 saveId,
                 templateId,
@@ -331,7 +402,8 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
                 userHash,
                 deviceType,
                 refererHost,
-                idempotencyKey
+                idempotencyKey,
+                contentHash
             )
         );
 
@@ -390,11 +462,14 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
                 if (!conflict) throw e;
 
                 const existing = await env.DB.prepare(
-                    'SELECT id, template_id FROM saves WHERE idempotency_key = ?'
+                    'SELECT id, template_id, content_hash FROM saves WHERE idempotency_key = ?'
                 )
                     .bind(idempotencyKey)
-                    .first<{ id: string; template_id: string }>();
+                    .first<SaveHit>();
                 if (existing && existing.template_id === templateId) {
+                    if (!isSameSaveContent(existing, contentHash)) {
+                        return jsonResponse(409, { error: 'Idempotency-Key reused for different content' });
+                    }
                     return jsonResponse(200, { success: true, id: existing.id, duplicate: true });
                 }
                 throw e;
