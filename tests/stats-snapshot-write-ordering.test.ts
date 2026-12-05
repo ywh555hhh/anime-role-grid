@@ -19,7 +19,12 @@
 import { DatabaseSync } from 'node:sqlite'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { onRequestGet as statsHandler } from '../functions/api/stats/[templateId]'
-import { STATS_SNAPSHOT_UPSERT_SQL, decodeStatsSnapshot } from '../shared/stats-publish'
+import {
+    STATS_SNAPSHOT_UPSERT_SQL,
+    decodeStatsSnapshot,
+    encodeStatsSnapshot,
+    type StatsPublication,
+} from '../shared/stats-publish'
 import worker from '../workers/snapshot-refresh/src/index'
 
 const TEMPLATE = 'sixxy'
@@ -335,6 +340,61 @@ describe('一个快照行、两个写入方', () => {
                 { name: '角色 B', id: 7, image: null, count: 3 },
             ],
         })
+    })
+
+    /**
+     * 已知边界（4.5.5）：`computedAt` 是**编码时刻**，不是「基于哪版输入」。
+     * 慢计算交错会丢新结果：Worker 先开始（读到 D1）、读端后开始（读到 D2）、
+     * 读端先写完，Worker 很久以后才按 D1 算完并写入 —— 因为它的 computedAt 更晚，
+     * 条件 UPSERT 放行，库里的结果**回退**到 D1。
+     *
+     * 用 `it.fails` 标注：断言「基于 D2 的结果必须保留」，现在会失败（这就是 bug）。
+     * 修法 A（`computedAt` 改用重算**开始**时刻）落地后这条会变绿，届时把 `it.fails`
+     * 去掉即可 —— 详见 docs/DEPLOY-ORDER.md 的 4.5.5。
+     */
+    it.fails('已知边界：慢计算交错 —— 更旧数据的结果因编码更晚而覆盖更新的结果', async () => {
+        const { sqlite, db } = makeD1()
+        seedD1(sqlite)
+
+        // 1) Worker「先开始」：读到 D1 并算出结果（这里用真实 handler 算，取它的 slots）
+        cacheStore.clear()
+        await readViaApi(db)
+        const slotsFromD1 = decodeStatsSnapshot(JSON.parse(storedRow(sqlite).data)) as StatsPublication
+
+        // 2) 数据推进到 D2；读端「后开始」：算出基于 D2 的结果
+        evolveToD2(sqlite)
+        sqlite.prepare('DELETE FROM statistics_cache').run()
+        cacheStore.clear()
+        await readViaApi(db)
+        const slotsFromD2 = decodeStatsSnapshot(JSON.parse(storedRow(sqlite).data)) as StatsPublication
+        expect(slotsFromD2).not.toEqual(slotsFromD1)
+
+        // 用「比当前行更新」的编码时刻，模拟两个计算各自的完成时刻
+        const readerFinishedAt = Date.now() + 10_000
+        const workerFinishedAt = readerFinishedAt + 5_000
+
+        // 3) 读端（基于 D2）先落库
+        sqlite
+            .prepare(STATS_SNAPSHOT_UPSERT_SQL)
+            .run(
+                TEMPLATE,
+                'all',
+                JSON.stringify(encodeStatsSnapshot(slotsFromD2, readerFinishedAt)),
+                readerFinishedAt,
+            )
+
+        // 4) Worker（基于 D1）**慢算完**，晚落库 → computedAt 更大，条件 UPSERT 放行
+        sqlite
+            .prepare(STATS_SNAPSHOT_UPSERT_SQL)
+            .run(
+                TEMPLATE,
+                'all',
+                JSON.stringify(encodeStatsSnapshot(slotsFromD1, workerFinishedAt)),
+                workerFinishedAt,
+            )
+
+        // 正确行为：库里必须是「基于更新数据（D2）」的那份；当前会被 D1 覆盖 → 失败
+        expect(decodeStatsSnapshot(JSON.parse(storedRow(sqlite).data))).toEqual(slotsFromD2)
     })
 
     it('更新的结果晚落库 → 正常覆盖（不是一律拒绝）', async () => {
