@@ -83,5 +83,13 @@ export default defineConfig({
         'hg-chip-off': 'bg-gray-100 text-gray-600 hover:bg-gray-200',
         'hg-chip-on': 'bg-primary text-white hover:bg-primary-hover',
         'hg-chip-dark-on': 'bg-gray-800 text-white hover:bg-gray-700',
+
+        // /hangla 原型：内容列的宽度上限。整个原型是按 390 设计的，宽屏（≥1280）下
+        // 不加约束就会把层级行、卡片、主按钮一起拉成视口宽度（1440 实测层级行 1424、
+        // 结果卡 469×751，而结果区只有 403 高 —— 一屏放不下一行）。
+        // 这里只声明「到宽屏才生效」的 max-width + 居中：xl 断点以下一个声明都不进样式表，
+        // 390 视口的渲染逐像素不变。`w-full` 必须显式写 —— 只给 max-width + 自动外边距时，
+        // flex 子项的 width:auto 会退回 fit-content（收缩到内容宽），而不是撑满再被夹住。
+        'hg-shell': 'xl:w-full xl:max-w-[1024px] xl:mx-auto',
     }
 })

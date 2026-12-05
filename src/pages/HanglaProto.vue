@@ -990,7 +990,7 @@ const stateSummary = computed(() => ({
   <div class="h-[100dvh] flex flex-col bg-gray-50 text-gray-900 overflow-hidden select-none">
 
     <!-- ===== PART 1 · 品牌主视图 ===== -->
-    <header class="shrink-0 bg-white border-b border-gray-100 px-2" data-block="header" :class="headerMode === 'full' ? 'pt-5 pb-3' : 'py-2'">
+    <header class="shrink-0 bg-white border-b border-gray-100 px-2 hg-shell" data-block="header" :class="headerMode === 'full' ? 'pt-5 pb-3' : 'py-2'">
       <div v-if="headerMode === 'full'" class="flex flex-col items-center gap-2">
         <img src="/logo.png" alt="我推的格子" class="w-14 h-14 object-contain" />
         <h1 class="font-bold tracking-widest text-2xl" style="font-family: 'Noto Serif SC', serif;">
@@ -1011,7 +1011,7 @@ const stateSummary = computed(() => ({
     </header>
 
     <!-- ===== PART 2 · 预览区 = 操作区（层级行） ===== -->
-    <main class="flex-1 min-h-0 overflow-y-auto p-2 flex flex-col gap-2" data-block="preview" style="overscroll-behavior: none;">
+    <main class="flex-1 min-h-0 overflow-y-auto p-2 flex flex-col gap-2 hg-shell" data-block="preview" style="overscroll-behavior: none;">
       <!--
         `shrink-0`：层级行的高度由内容决定（色板 20 + 间距 4 + 三件套 40 = 64 内容高，
         加上下 1px 边框 = 66），`min-height: 64px` 只是下限。原来的行是默认的
@@ -1149,7 +1149,7 @@ const stateSummary = computed(() => ({
     <!-- `relative` 是给底部轻提示当锚点的：提示条挂在 `bottom-full` 上，跟着这条按钮区走 ——
          它原来是 `fixed bottom-32`（距视口底 128px），而这条按钮区在 390 屏上是 157~319px 高，
          于是提示条落在按钮区**内部**，把「导出图片」这个主按钮的上半截盖住（实测 44px 盖住 20px）。 -->
-    <div class="relative shrink-0 bg-white border-t border-gray-200 px-2 pt-2 pb-2 flex flex-col gap-2" data-block="actions">
+    <div class="relative shrink-0 bg-white border-t border-gray-200 px-2 pt-2 pb-2 flex flex-col gap-2 hg-shell" data-block="actions">
       <!-- 导出设置：折叠时只占一行，并直接把当前的导出效果写在摘要里 -->
       <button
         class="w-full flex items-center gap-2 px-2 py-2 min-h-10 rounded-lg bg-gray-50 border border-gray-200 text-left hg-ctl hover:border-gray-300"
@@ -1238,7 +1238,7 @@ const stateSummary = computed(() => ({
     </div>
 
     <!-- ===== PART 4 · 原型提示条 ===== -->
-    <div class="shrink-0 bg-gray-900 px-2 py-1" data-block="tipbar">
+    <div class="shrink-0 bg-gray-900 px-2 py-1 hg-shell" data-block="tipbar">
       <div class="flex items-center gap-2">
         <p class="text-[10px] text-gray-300 leading-tight flex-1">
           点任意层里的 <span class="text-primary font-bold">虚线 ＋</span> → 弹框搜索/筛选/排序 → 多选 → 「添加」
@@ -1252,10 +1252,10 @@ const stateSummary = computed(() => ({
     <!-- ===== 导出结果 ===== -->
     <Teleport to="body">
       <div v-if="exportedUrl" class="fixed inset-0 z-[60] bg-black/85 flex flex-col" @click="exportedUrl = ''">
-        <div class="flex-1 min-h-0 overflow-auto p-3 flex items-start justify-center" @click.stop>
+        <div class="flex-1 min-h-0 overflow-auto p-3 flex items-start justify-center hg-shell" @click.stop>
           <img :src="exportedUrl" class="max-w-full h-auto rounded shadow-2xl bg-white" />
         </div>
-        <div class="shrink-0 bg-black/90 px-3 py-3 flex items-center gap-2" @click.stop>
+        <div class="shrink-0 bg-black/90 px-3 py-3 flex items-center gap-2 hg-shell" @click.stop>
           <a :href="exportedUrl" download="hangla.png" class="btn-primary px-3 py-2 min-h-10 text-xs ml-auto">下载</a>
           <button class="text-gray-300 text-xs px-2 py-2 min-h-10 rounded hg-ctl hover:text-white" @click="exportedUrl = ''">关闭</button>
         </div>
@@ -1276,7 +1276,7 @@ const stateSummary = computed(() => ({
              还要有那条 1px 分隔线：弹框里每一条「白 → 白」的块缝都有 `border-gray-100`
              （目标层 / 类型 tab / 搜索 / 常驻条 / 底栏），只有顶栏下面是裸的 —— 标题行
              于是跟目标层漂在一起，缝也比别处矮 1px（16 vs 17，实测）。 -->
-        <div class="shrink-0 bg-white px-2 py-2 flex items-center gap-2 border-b border-gray-100" data-block="picker-head">
+        <div class="shrink-0 bg-white px-2 py-2 flex items-center gap-2 border-b border-gray-100 hg-shell" data-block="picker-head">
           <span class="text-sm font-black">加进榜里</span>
           <button class="ml-auto w-10 h-10 flex items-center justify-center text-gray-400 text-xl leading-none rounded hg-ctl hover:text-gray-600" aria-label="关闭" @click="closeDialog">×</button>
         </div>
@@ -1286,7 +1286,7 @@ const stateSummary = computed(() => ({
           之前要换层必须关掉弹框 → 点另一层的虚线＋ → 再搜一遍，
           同一个词要搜两次才能放进两层 —— 这是「操作逻辑不对」最直观的地方。
         -->
-        <div class="shrink-0 bg-white px-2 py-2 flex items-center gap-2 overflow-x-auto border-b border-gray-100" data-block="picker-targets">
+        <div class="shrink-0 bg-white px-2 py-2 flex items-center gap-2 overflow-x-auto border-b border-gray-100 hg-shell" data-block="picker-targets">
           <span class="text-[10px] text-gray-400 shrink-0">加到</span>
           <button
             v-for="t in tiers"
@@ -1299,7 +1299,7 @@ const stateSummary = computed(() => ({
         </div>
 
         <!-- 类型 tab -->
-        <div class="shrink-0 bg-white px-2 py-2 flex gap-2 overflow-x-auto border-b border-gray-100">
+        <div class="shrink-0 bg-white px-2 py-2 flex gap-2 overflow-x-auto border-b border-gray-100 hg-shell">
           <button
             v-for="t in KIND_TABS"
             :key="t.key"
@@ -1310,7 +1310,7 @@ const stateSummary = computed(() => ({
         </div>
 
         <!-- 搜索 + 筛选入口（筛选条件收进面板，结果区不再被压掉一半） -->
-        <div class="shrink-0 bg-white px-2 py-2 flex flex-col gap-2 border-b border-gray-100" data-block="picker-search">
+        <div class="shrink-0 bg-white px-2 py-2 flex flex-col gap-2 border-b border-gray-100 hg-shell" data-block="picker-search">
           <div class="flex gap-2">
             <input
               v-model="keyword"
@@ -1345,7 +1345,7 @@ const stateSummary = computed(() => ({
         -->
         <div
           ref="scrollEl"
-          class="flex-1 min-h-0 overflow-y-auto p-2"
+          class="flex-1 min-h-0 overflow-y-auto p-2 hg-shell"
           data-block="picker-results"
           style="-webkit-overflow-scrolling: touch; overscroll-behavior: contain"
           @scroll.passive="onResultsScroll"
@@ -1368,7 +1368,7 @@ const stateSummary = computed(() => ({
               清空筛选
             </button>
           </div>
-          <div v-else class="grid grid-cols-3 gap-2">
+          <div v-else class="grid grid-cols-3 xl:grid-cols-5 gap-2">
             <button
               v-for="it in results"
               :key="it.uid"
@@ -1437,7 +1437,7 @@ const stateSummary = computed(() => ({
           class="absolute inset-0 z-[60] flex flex-col justify-end bg-black/40"
           @click="filterSheetOpen = false"
         >
-          <div class="bg-white rounded-t-2xl max-h-[78%] flex flex-col" data-block="filter-sheet" @click.stop>
+          <div class="bg-white rounded-t-2xl max-h-[78%] flex flex-col hg-shell" data-block="filter-sheet" @click.stop>
             <div class="shrink-0 px-3 py-2 border-b border-gray-100 flex items-center">
               <span class="text-sm font-bold">筛选</span>
               <button class="ml-auto w-10 h-10 flex items-center justify-center text-gray-400 text-xl leading-none rounded hg-ctl hover:text-gray-600" aria-label="关闭" @click="filterSheetOpen = false">×</button>
@@ -1520,7 +1520,7 @@ const stateSummary = computed(() => ({
         -->
         <div
           v-if="hasMore || loadingMore"
-          class="shrink-0 bg-white border-t border-gray-100 px-2 py-2 flex items-center gap-2"
+          class="shrink-0 bg-white border-t border-gray-100 px-2 py-2 flex items-center gap-2 hg-shell"
         >
           <span class="text-[10px] text-gray-400 flex-1">
             已加载 {{ rawResults.length }} 条<span v-if="totalCount"> / 共 {{ totalCount }} 条</span>
@@ -1533,7 +1533,7 @@ const stateSummary = computed(() => ({
         </div>
 
         <!-- 底部：已选 N + 添加 -->
-        <div class="shrink-0 bg-white border-t-2 border-primary/30 px-2 py-2 flex items-center gap-2" data-block="picker-footer">
+        <div class="shrink-0 bg-white border-t-2 border-primary/30 px-2 py-2 flex items-center gap-2 hg-shell" data-block="picker-footer">
           <span class="text-xs text-gray-500">
             已选 <b class="text-primary text-base">{{ selectedItems.length }}</b> 个
           </span>
