@@ -213,7 +213,9 @@ async function runSnapshotWorker(sqlite: DatabaseSync, db: unknown): Promise<unk
     const row = sqlite
         .prepare('SELECT data FROM statistics_cache WHERE template_id = ? AND period = ?')
         .get(TEMPLATE, 'all') as { data: string } | undefined
-    return decodeStatsSnapshot(JSON.parse(String(row?.data))) as StatsPublication
+    // 抑制的模板**不再写快照**（读端也不写，抑制随时可能解除）→ 行不存在
+    if (!row) return null
+    return decodeStatsSnapshot(JSON.parse(String(row.data))) as StatsPublication
 }
 
 beforeEach(() => {
@@ -235,14 +237,17 @@ describe('贡献者门槛：空存档不能凑数', () => {
         expect(JSON.stringify(json)).not.toContain('角色 A')
     })
 
-    it('写入端（快照 Worker）：同一份数据 → 快照里也只有抑制标记', async () => {
+    it('写入端（快照 Worker）：同一份数据 → **不写抑制快照**，读端重算后仍是 suppressed', async () => {
         const { sqlite, db } = makeD1()
         seed(sqlite, ONE_REAL_THREE_EMPTY)
 
         const published = await runSnapshotWorker(sqlite, db)
 
-        // 两条路径同一断言：同一个 fixture 必须得到同样的抑制结果
-        expect(published).toEqual(suppressedBody)
+        // Worker 不写抑制快照（写了只会用一个过期判断覆盖读端刚算好的榜单）
+        expect(published).toBeNull()
+        // 读端仍然自己数一遍 → 同一个 fixture 得到同样的抑制结果
+        const { json } = await callStatsApi(db)
+        expect(json).toEqual(suppressedBody)
     })
 
     it('读取端：3 个真实投票 → 正常发布 count: 3（不是一律隐藏）', async () => {
@@ -280,13 +285,13 @@ describe('跨哈希版本：同一个人不能算成两个贡献者', () => {
         expect(json).toEqual(suppressedBody)
     })
 
-    it('写入端：同一份数据 → 快照里同样只有抑制标记', async () => {
+    it('写入端：同一份数据 → 同样不写抑制快照', async () => {
         const { sqlite, db } = makeD1()
         seed(sqlite, TWO_PEOPLE_THREE_HASHES)
 
         const published = await runSnapshotWorker(sqlite, db)
 
-        expect(published).toEqual(suppressedBody)
+        expect(published).toBeNull()
     })
 
     it('读取端：再补第三个当前版本哈希 → count=3，旧版本行不计入票数', async () => {

@@ -175,7 +175,8 @@ it('三个端点在 D1 回源失败时降级返回旧快照，而不是报错', 
     check('trending: 成功后写入边缘缓存', cache.store.size === 1, `entries=${cache.store.size}`)
 
     // 3) ★ 关键：缓存已过期 + D1 故障 → 降级返回旧数据（stale-if-error）
-    const key = findKey('trending-cache.internal/24h')
+    // 边缘缓存键带发布口径版本（trending-cache.internal/v2/24h），这里按片段找
+    const key = findKey('trending-cache.internal/')
     cache.age(key, 99999)
     res = await trendingHandler(ctxTrending(failingDB()) as never)
     const b3 = await res.text()

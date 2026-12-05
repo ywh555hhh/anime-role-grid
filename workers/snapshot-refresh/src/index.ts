@@ -26,6 +26,8 @@
  *    每个 item 只会被它所属的模板读到一次，所以「算全部模板」的总读取量
  *    约等于一次全表扫描 —— 因此不必只挑热门模板。
  *    贡献者少于 3 的模板不跑聚合，直接写抑制快照（见 shared/stats-publish.ts）。
+ *    通过模板门槛之后还按候选再数一次独立贡献者：不足 3 票的候选并入该格子的
+ *    `其他` 桶，聚合 SQL 与读取端共用同一条（`buildTemplateStatsSql`）。
  * 4. **非实时可接受**：站点每天只新增约 188 条 item，12 小时刷新一次无感知。
  *
  * ## 部署
@@ -38,9 +40,13 @@
 import {
     STATS_CONTRIBUTOR_PREDICATE,
     STATS_HASH_VERSION_PREDICATE,
+    STATS_MIN_CONTRIBUTORS,
+    STATS_OTHER_BUCKET_LABEL,
+    STATS_SNAPSHOT_UPSERT_SQL,
+    TRENDING_SNAPSHOT_VERSION,
+    buildTemplateStatsSql,
     encodeStatsSnapshot,
     shouldSuppressStats,
-    suppressedStats,
 } from '../../../shared/stats-publish';
 
 interface Env {
@@ -60,7 +66,9 @@ interface Env {
  *   - functions/api/trending-templates.ts
  */
 const SNAPSHOT_KEYS = {
-    trending: (period: string) => `trending:${period}`,
+    // 键里带发布口径版本：换口径时旧快照（可能存着 1~2 票候选的精确票数）不再被读到，
+    // 而不是靠 `updated_at` 等它自己过期。
+    trending: (period: string) => `trending:v${TRENDING_SNAPSHOT_VERSION}:${period}`,
     trendingTemplates: 'trending-templates',
 } as const;
 
@@ -75,9 +83,6 @@ const TRENDING_PERIODS = ['24h', 'week', 'all'] as const;
 
 /** 热榜每个周期取前多少名（与旧实现一致） */
 const TRENDING_LIMIT = 63;
-
-/** 投票统计每个格子保留的候选数量（与旧实现一致） */
-const STATS_TOP_PER_SLOT = 50;
 
 /** 单次刷新最多处理多少个模板（按 saves 数降序） */
 const STATS_MAX_TEMPLATES = 400;
@@ -115,55 +120,122 @@ const TRENDING_WINDOW_COLUMN = {
  * 移除后预期约 1.4M 行。
  */
 const TRENDING_SQL = `
-WITH agg AS MATERIALIZED (
+WITH per_cand_user AS MATERIALIZED (
+    -- 一次扫描落到「候选 × 用户」粒度：SUM(in24h) 就是 24h 的独立贡献者数，
+    -- 而同一用户投多个候选会保留多行 —— 下面 hidden 要用它判「桶是不是同一个人
+    -- 投多个候选凑出来的」。
     SELECT si.bangumi_id AS id,
+           s.user_hash   AS uh,
+           MAX(CASE WHEN s.created_at > strftime('%s','now') - 86400  THEN 1 ELSE 0 END) AS in24h,
+           MAX(CASE WHEN s.created_at > strftime('%s','now') - 604800 THEN 1 ELSE 0 END) AS inWeek,
            MAX(si.character_name) AS name,
-           MAX(si.img_url)        AS image,
-           COUNT(DISTINCT CASE WHEN s.created_at > strftime('%s','now') - 86400  THEN s.user_hash END) AS c24h,
-           COUNT(DISTINCT CASE WHEN s.created_at > strftime('%s','now') - 604800 THEN s.user_hash END) AS cWeek,
-           COUNT(DISTINCT s.user_hash) AS cAll
+           MAX(si.img_url)        AS image
     FROM save_items si
     JOIN saves s ON si.save_id = s.id
     WHERE si.item_category = 'character'
-    GROUP BY si.bangumi_id
+      -- 与 /api/stats 同口径：只算当前哈希版本（新旧前缀的同一 IP 会是两个不同的
+      -- user_hash，混算等于把一个人算成两个贡献者）。
+      AND ${STATS_HASH_VERSION_PREDICATE}
+      -- schema 允许早期行的 user_hash 为 NULL；SUM(in24h) 会把这类行算成 1 票。
+      AND s.user_hash IS NOT NULL
+      -- 没有 Bangumi id 的条目既不能上榜，也不能进 其他 桶的合计：
+      -- 否则 hidden_votes 会多算，而 hidden_users 又 join 不上它（口径撕裂）。
+      AND si.bangumi_id IS NOT NULL AND si.bangumi_id > 0
+    GROUP BY si.bangumi_id, s.user_hash
+),
+agg AS (
+    SELECT id,
+           MAX(name)  AS name,
+           MAX(image) AS image,
+           SUM(in24h) AS c24h,
+           SUM(inWeek) AS cWeek,
+           COUNT(*)   AS cAll
+    FROM per_cand_user
+    GROUP BY id
+),
+-- 候选级抑制：与 /api/stats 同一条 k 口径（c 列 = 独立贡献者数）。
+-- 每个周期都把「1 <= 票数 < k」的候选的票数合计（s 列）与**独立贡献者数**（u 列）
+-- 一起算出来：只有两者都 >= k 才发布 其他，否则「1 个人投 3 个候选」能凑出
+-- 其他: 3，等于把「只有 1 个人在投」换个说法讲出来。
+hidden_votes AS (
+    -- 票数合计只在候选粒度上求和（跟用户行 join 会把每个候选重复计票）
+    SELECT SUM(CASE WHEN c24h >= 1 AND c24h < ${STATS_MIN_CONTRIBUTORS} THEN c24h ELSE 0 END) AS s24h,
+           SUM(CASE WHEN cWeek >= 1 AND cWeek < ${STATS_MIN_CONTRIBUTORS} THEN cWeek ELSE 0 END) AS sWeek,
+           SUM(CASE WHEN cAll  >= 1 AND cAll  < ${STATS_MIN_CONTRIBUTORS} THEN cAll  ELSE 0 END) AS sAll
+    FROM agg
+),
+hidden_users AS (
+    -- 独立贡献者数：同一个人投多个被抑制候选只算一个人
+    SELECT COUNT(DISTINCT CASE WHEN a.c24h >= 1 AND a.c24h < ${STATS_MIN_CONTRIBUTORS} AND p.in24h = 1 THEN p.uh END) AS u24h,
+           COUNT(DISTINCT CASE WHEN a.cWeek >= 1 AND a.cWeek < ${STATS_MIN_CONTRIBUTORS} AND p.inWeek = 1 THEN p.uh END) AS uWeek,
+           COUNT(DISTINCT CASE WHEN a.cAll  >= 1 AND a.cAll  < ${STATS_MIN_CONTRIBUTORS} THEN p.uh END) AS uAll
+    FROM per_cand_user p
+    JOIN agg a ON a.id = p.id
 )
-SELECT id, name, image, c24h, cWeek, cAll
+SELECT 0 AS is_other, id, name, image, c24h, cWeek, cAll,
+       NULL AS u24h, NULL AS uWeek, NULL AS uAll
 FROM agg
 WHERE id IN (
-    SELECT id FROM (SELECT id FROM agg WHERE c24h  > 0 ORDER BY c24h  DESC LIMIT ${TRENDING_LIMIT})
+    SELECT id FROM (SELECT id FROM agg WHERE c24h  >= ${STATS_MIN_CONTRIBUTORS} ORDER BY c24h  DESC LIMIT ${TRENDING_LIMIT})
     UNION
-    SELECT id FROM (SELECT id FROM agg WHERE cWeek > 0 ORDER BY cWeek DESC LIMIT ${TRENDING_LIMIT})
+    SELECT id FROM (SELECT id FROM agg WHERE cWeek >= ${STATS_MIN_CONTRIBUTORS} ORDER BY cWeek DESC LIMIT ${TRENDING_LIMIT})
     UNION
-    SELECT id FROM (SELECT id FROM agg WHERE cAll  > 0 ORDER BY cAll  DESC LIMIT ${TRENDING_LIMIT})
+    SELECT id FROM (SELECT id FROM agg WHERE cAll  >= ${STATS_MIN_CONTRIBUTORS} ORDER BY cAll  DESC LIMIT ${TRENDING_LIMIT})
 )
+UNION ALL
+SELECT 1 AS is_other, NULL AS id, '${STATS_OTHER_BUCKET_LABEL}' AS name, NULL AS image,
+       v.s24h, v.sWeek, v.sAll, u.u24h, u.uWeek, u.uAll
+FROM hidden_votes v
+CROSS JOIN hidden_users u
 `;
 
 interface TrendingRow {
-    id: number;
+    /** 1 = 被抑制候选的按周期合计（只有一行）；0 = 可发布的具名候选 */
+    is_other: number;
+    id: number | null;
     name: string;
     image: string | null;
     c24h: number;
     cWeek: number;
     cAll: number;
+    /** 被抑制候选在各周期的**独立贡献者数**（只有 hidden 行有值） */
+    u24h: number | null;
+    uWeek: number | null;
+    uAll: number | null;
 }
+
+/** 各周期对应的「桶内独立贡献者数」列（`其他` 准入要用） */
+const TRENDING_HIDDEN_USERS = {
+    '24h': 'u24h',
+    week: 'uWeek',
+    all: 'uAll',
+} as const;
 
 interface TrendingItem {
     name: string;
-    id: number;
+    id: number | null;
     image: string | null;
     count: number;
+    /** 显式标记：只有 `其他` 合并桶为 true（前端不靠名字或 id 判断） */
+    other?: true;
 }
 
 async function refreshTrending(db: D1Database): Promise<{ aggRows: number; written: number }> {
     const { results } = await db.prepare(TRENDING_SQL).all<TrendingRow>();
 
+    // 具名候选与被抑制候选的合计分成两批：后者只有一行（hidden CTE），
+    // 里面不含任何候选的名字/id，只按周期放着票数合计。
+    const publishedRows = results.filter((row) => Number(row.is_other) === 0);
+    const hiddenRow = results.find((row) => Number(row.is_other) === 1);
+
     const now = Math.floor(Date.now() / 1000);
     const statements = TRENDING_PERIODS.map((period) => {
         const column = TRENDING_WINDOW_COLUMN[period];
-        const countOf = (row: TrendingRow) => row[column];
+        const countOf = (row: TrendingRow) => Number(row[column]) || 0;
 
-        const top: TrendingItem[] = results
-            .filter((row) => countOf(row) > 0)
+        // 逐候选门槛：不足 k 的候选不进榜（不出现名字、不出现自己的票数）
+        const top: TrendingItem[] = publishedRows
+            .filter((row) => countOf(row) >= STATS_MIN_CONTRIBUTORS)
             .sort((a, b) => countOf(b) - countOf(a))
             .slice(0, TRENDING_LIMIT)
             .map((row) => ({
@@ -172,6 +244,22 @@ async function refreshTrending(db: D1Database): Promise<{ aggRows: number; writt
                 image: row.image,
                 count: countOf(row),
             }));
+
+        // `其他`：合计 >= k **且桶内独立贡献者 >= k** 才出现（一个人投多个候选
+        // 不能把桶凑过门槛）；只报合计、不报有几个候选，固定排最后。
+        const hiddenVotes = hiddenRow ? countOf(hiddenRow) : 0;
+        const hiddenUsers = hiddenRow
+            ? Number(hiddenRow[TRENDING_HIDDEN_USERS[period]]) || 0
+            : 0;
+        if (hiddenVotes >= STATS_MIN_CONTRIBUTORS && hiddenUsers >= STATS_MIN_CONTRIBUTORS) {
+            top.push({
+                name: STATS_OTHER_BUCKET_LABEL,
+                id: null,
+                image: null,
+                count: hiddenVotes,
+                other: true,
+            });
+        }
 
         return db
             .prepare(
@@ -217,59 +305,44 @@ async function refreshTrendingTemplates(db: D1Database): Promise<{ written: numb
 // 投票统计快照
 // =============================================================================
 
-/**
- * 单个模板的投票统计。
- *
- * 用窗口函数在 SQL 里就截到「每个格子前 50」，避免把该模板的全部
- * (slot, character) 组合都传回来。
- * 注意：不能对 `COUNT(DISTINCT ...)` 直接用窗口函数（SQLite 不支持），
- * 所以先聚合出 votes，再对聚合结果做 ROW_NUMBER。
- */
-const TEMPLATE_STATS_SQL = `
-WITH agg AS (
-    SELECT i.slot_label      AS slot,
-           i.character_name  AS cname,
-           i.bangumi_id      AS bid,
-           MAX(i.img_url)    AS img,
-           COUNT(DISTINCT s.user_hash) AS votes
-    FROM saves s
-    JOIN save_items i ON i.save_id = s.id
-    WHERE s.template_id = ?
-      -- 只算当前哈希版本：换过摘要前缀后，同一 IP 在旧/新版本是两个 user_hash。
-      AND ${STATS_HASH_VERSION_PREDICATE}
-      -- 与 functions/api/stats 保持同一条发布规则：
-      -- 没有 Bangumi id 的客户端纯文本条目不上榜（否则可凭空造候选刷榜）。
-      AND i.bangumi_id IS NOT NULL AND i.bangumi_id > 0
-    GROUP BY i.slot_label, i.character_name
-),
-ranked AS (
-    SELECT slot, cname, bid, img, votes,
-           ROW_NUMBER() OVER (PARTITION BY slot ORDER BY votes DESC) AS rn
-    FROM agg
-)
-SELECT slot, cname, bid, img, votes
-FROM ranked
-WHERE rn <= ?
-`;
-
+/** 单条聚合 SQL 返回的行（列名见 shared/stats-publish.ts 的 `buildTemplateStatsSql`） */
 interface StatsRow {
     slot: string;
     cname: string;
     bid: number | null;
     img: string | null;
     votes: number;
+    /** 1 = 该格子被抑制候选的合计（`其他` 行）；0 = 真实候选 */
+    is_other: number;
 }
 
 type StatsBySlot = Record<
     string,
-    Array<{ name: string; id: number | null; image: string | null; count: number }>
+    Array<{ name: string; id: number | null; image: string | null; count: number; other?: true }>
 >;
 
-async function computeTemplateStats(db: D1Database, templateId: string): Promise<StatsBySlot> {
+/**
+ * 单个模板的投票统计。
+ *
+ * 聚合 SQL 在 shared/stats-publish.ts（`buildTemplateStatsSql`），与读取端
+ * `functions/api/stats` 共**同一条**：模板级门槛之外的候选级抑制（票数不足 k
+ * 的候选并入该格子的 `其他` 桶）也全在 SQL 里，两边不会出现「一边按候选抑制、
+ * 一边因为 ROW 命中把精确票数端出去」。
+ *
+ * SQL 已在里面按格子截到前 STATS_TOP_PER_SLOT，不把该模板的全部
+ * (slot, character) 组合传回来；`其他` 桶不计入这个上限。
+ */
+async function computeTemplateStats(
+    db: D1Database,
+    templateId: string,
+): Promise<{ slots: StatsBySlot; readAt: number }> {
     const { results } = await db
-        .prepare(TEMPLATE_STATS_SQL)
-        .bind(templateId, STATS_TOP_PER_SLOT)
+        .prepare(buildTemplateStatsSql())
+        .bind(templateId)
         .all<StatsRow>();
+    // `computedAt` 取「读完聚合数据的那一刻」：比「请求/批次开始」更贴近「基于哪版数据」，
+    // 也不会像「编码时刻」那样让慢批次以更大时间戳覆盖更新的结果。
+    const readAt = Date.now();
 
     const bySlot: StatsBySlot = {};
     for (const row of results) {
@@ -279,9 +352,11 @@ async function computeTemplateStats(db: D1Database, templateId: string): Promise
             id: row.bid,
             image: row.img,
             count: row.votes,
+            // 与读取端一致：桶带显式标记，前端不靠名字识别
+            ...(Number(row.is_other) === 1 ? { other: true as const } : {}),
         });
     }
-    return bySlot;
+    return { slots: bySlot, readAt };
 }
 
 async function refreshStats(
@@ -310,31 +385,33 @@ async function refreshStats(
 
     for (let i = 0; i < templates.length; i += STATS_CONCURRENCY) {
         const chunk = templates.slice(i, i + STATS_CONCURRENCY);
+        // 贡献者不足的模板不跑重聚合（结果本来也要被抑制）。
+        //
+        // 并且**不写抑制快照**：抑制只代表「枚举这一刻不足 3 人」，随时可能凑够；
+        // 写进去只会用一个过期的判断（连同一个更晚的时间戳）覆盖读端刚算好的榜单，
+        // 让下一次冷读白重算一遍。读端本来就不写抑制快照，这里与它保持一致。
         const computed = await Promise.all(
             chunk.map((t) =>
                 shouldSuppressStats(t.contributors)
-                    // 贡献者不足的模板不跑重聚合（结果本来也要被抑制），
-                    // 直接写抑制快照 —— 与 functions/api/stats 同一条发布规则。
                     ? Promise.resolve(null)
                     : computeTemplateStats(db, t.template_id),
             ),
         );
 
         for (let j = 0; j < chunk.length; j++) {
-            const target = chunk[j];
-            const payload = shouldSuppressStats(target.contributors)
-                ? suppressedStats()
-                : computed[j] ?? {};
+            const result = computed[j];
+            if (!result) continue;
+            const payload = result.slots;
             cacheWrites.push(
+                // 条件 UPSERT：本批次算得比行里已有的结果早，就不覆盖（读端可能已经
+                // 用更新的数据重算过，见 shared/stats-publish.ts 的同名常量）。
                 db
-                    .prepare(
-                        'INSERT OR REPLACE INTO statistics_cache (template_id, period, data, updated_at) VALUES (?, ?, ?, ?)',
-                    )
+                    .prepare(STATS_SNAPSHOT_UPSERT_SQL)
                     // period 固定为 'all'：/api/stats 只会请求这一档
                     .bind(
-                        target.template_id,
+                        chunk[j].template_id,
                         'all',
-                        JSON.stringify(encodeStatsSnapshot(payload)),
+                        JSON.stringify(encodeStatsSnapshot(payload, result.readAt)),
                         now,
                     ),
             );
