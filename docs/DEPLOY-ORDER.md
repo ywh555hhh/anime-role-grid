@@ -156,13 +156,16 @@ curl -s -o /dev/null -w "%{http_code}\n" "https://oshigrid.me/"
 
 ### 4.5.2 `merged_users >= k` 会不会让桶永远出不来
 
-- **线上的现实：此刻桶根本不会出现** —— `migrations/0008` 把历史行标为 `hash_version = 1`
-  并在统计里**显式排除**（见 backlog「上线记录」的已知影响），而现网 65,370 行 `saves`
-  全是 v1，所以 1,656 个模板**全部在模板级就被抑制**，聚合与桶都不会跑。
-  因此这条改动今天不会「关掉」任何东西；桶要等新版本票攒起来才有意义。
+- **线上的现实（2026-12-05 实测，`wrangler d1 execute --remote`）：此刻桶几乎不可能出现。**
+  `SELECT COUNT(*) FROM (SELECT template_id FROM saves WHERE hash_version = 2 GROUP BY template_id
+  HAVING COUNT(DISTINCT user_hash) >= 3)` → **1**。也就是说 1,656 个模板里只有 **1 个**
+  能满足模板级门槛（其余都是 `hash_version = 1` 的历史行，被 0008 显式排除），
+  聚合与桶基本不会跑。这不是 bug，是 0008 的既有取舍；桶要等新版本票攒起来才有意义。
 - 桶出现的条件（都要满足）：模板级 ≥3 个当前版本贡献者；该格子有 ≥1 个候选票数 <3；
   这些被抑制候选合计票数 ≥3 **且** 桶内独立贡献者 ≥3。
-- **无法给出「现网模板里有多少能满足」**——缺数据。需要一次只读测量（约 887k 行）：
+- 补充测量（同一批只读查询，已跑过）：**有数据的模板 470 个**（总 `per_cand_user` 行数
+  **443,848**，单模板最大 **235,777**，见 4.5.7）；但其中满足模板级 ≥3 当前版本贡献者的
+  只有上面那 **1 个**，所以「桶出不出现」在当下只取决于那一个模板。
 
 ```sql
 -- 每个模板：当前版本独立贡献者数、saves 数、items 数
@@ -248,6 +251,37 @@ T3   Worker 才算完（很慢），按 D1 编码 computedAt=3 → 3 > 2.5 → �
 因此：**不实现**延后发布 / 区间展示；`其他` 继续只报合计。README「隐私保护」里同步
 写了同一句话。若将来要翻案，先翻这三条理由，而不是先改代码。
 
+### 4.5.7 `per_cand_user` 单模板内存峰值（**已实测**，2026-12-05）
+
+这是唯一可能让本方案「上线当天才炸」的数。用 `wrangler d1 execute --remote` 跑了三组
+只读查询（D1 远程库 `anime-grid-db`）：
+
+| 查询 | 结果 |
+| --- | --- |
+| `SELECT DISTINCT s.template_id, i.slot_label, i.item_category, i.bangumi_id, s.user_hash …` 按模板计数 | **单模板最大 235,777 行**（`classic`）；有数据的模板 470 个；**全库合计 443,848 行** |
+| 模板基本盘 | `classic` = 36,470 saves / 445,381 items（其中 `bangumi_id > 0` 387,272） |
+| **真实跑一遍新 SQL**（`buildTemplateStatsSql()` 把占位符换成 `'classic'`，只读 `SELECT`） | **成功**：13 行结果、`sql_duration_ms` **14–28ms**、`rows_read` **37,245**、无内存错误 |
+
+结论与阈值：
+
+- 物化峰值 ≈ **23.6 万行**（每行含 `slot/cat/bid/uh` + `MAX(cname)` + `MAX(img)` 的字符串，
+  实测约 150–250 B/行 → **35–59 MB** 量级），D1 在这个量级上执行正常。
+- 因此原文档里「几万行安全 / 几十万行要改成按 slot 分批」的担心**在现状下没有发生**
+  （235,777 已过「几十万」，但实测通过）。保留分批方案作为**兜底**，触发条件写成：
+  **单模板 `per_cand_user` 行数 > 1,000,000 或出现 D1 内存/超时错误时**再改。
+- 一个**无法解释**的观测（必须写明，不当成结论）：同一条查询 `rows_read` 只有 37,245
+  （≈ `classic` 的 saves 数 36,470），远小于它实际要扫的 445,381 items；而同样是全表
+  扫描的计数查询 `rows_read` 是 514,946。差异原因未查明（怀疑 D1 对索引 seek 的行计数
+  口径不同）。**因此 4.5.3 的「按 items 计」上界仍按保守值保留**，上面的 37,245 只作为
+  「实测服务得动」的证据，不当成成本下界。
+- 复现命令（只读，会扫一遍库）：
+
+```bash
+# 单模板峰值（约 1.86M rows_read、9 秒）
+npx wrangler d1 execute anime-grid-db --remote --json --command \
+  "SELECT SUM(c) AS total, MAX(c) AS max_per_template, COUNT(*) AS templates FROM (SELECT template_id, COUNT(*) AS c FROM (SELECT DISTINCT s.template_id AS template_id, i.slot_label, i.item_category, i.bangumi_id, s.user_hash FROM save_items i JOIN saves s ON i.save_id = s.id WHERE i.bangumi_id IS NOT NULL AND i.bangumi_id > 0) GROUP BY template_id)"
+```
+
 ### 4.5.4 结论
 
 > **已知边界，写进 README 即可，不需要在上线前再修。**
@@ -277,3 +311,4 @@ T3   Worker 才算完（很慢），按 D1 编码 computedAt=3 → 3 > 2.5 → �
 - [ ] `其他` 行带 `other: true`、`count >= 3`（无桶时为空，正常）；取舍见 `docs/CANDIDATE-BUCKET-RISK.md`
 - [ ] 回滚负责人 / 回滚命令已确认（第 4 节）
 - [ ] 已知边界已复述并接受（4.5 节：k 计独立 IP、已知目标可做成员猜测、桶的取值只有计数级泄露）
+- [ ] `per_cand_user` 峰值已复核（4.5.7：实测单模板 235,777 行、真实 SQL 14–28ms 通过）

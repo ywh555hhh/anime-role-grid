@@ -68,6 +68,9 @@ describe('上线顺序文档', () => {
         expect(doc).toContain('成员猜测') // 残余：已知目标 + 2 IP 的 yes/no 预言机
         expect(doc).toContain('哈希') // merged_users 与 0008 的关系
         expect(doc).toContain('34.2%') // rows_read 上界（含临时表）
+        // 单模板物化峰值：必须有实测数，不能只写「应该安全」
+        expect(doc).toContain('235,777')
+        expect(doc).toContain('per_cand_user')
     })
 
     it('包含上线当天要盯的指标、回滚步骤与检查清单', () => {
