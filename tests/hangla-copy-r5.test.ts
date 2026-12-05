@@ -284,10 +284,10 @@ describe('/hangla R5 每区块辅助文字 ≤1 行', () => {
         expect(text).toContain('共 N 条')
         expect(text).toContain('已选 N 个')
 
-        // 调试图层面板：按钮标签仍在（只是括号说明删了）
+        // 调试图层面板：按钮标签仍在（R5 删了括号说明，第 28 轮补了「（不可撤销）」）
         await findButton(w, '关闭')?.trigger('click')
         await sleep(10)
         await findButton(w, '看状态')!.trigger('click')
-        expect(w.text()).toContain('忘掉全部记忆')
+        expect(w.text()).toContain('忘掉全部（不可撤销）')
     })
 })

@@ -1140,7 +1140,7 @@ const stateSummary = computed(() => ({
         <div>search: {{ stateSummary.search }}</div>
         <div>cache: {{ stateSummary.cache }}</div>
         <button class="mt-1 px-2 py-1 min-h-10 rounded bg-gray-700 text-gray-100 hg-ctl hover:bg-gray-600" @click="forgetEverything">
-          忘掉全部记忆
+          忘掉全部（不可撤销）
         </button>
       </div>
     </main>

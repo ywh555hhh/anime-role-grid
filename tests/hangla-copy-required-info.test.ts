@@ -165,10 +165,10 @@ const REQUIRED_INFO: RequiredInfo[] = [
     {
         id: 'forget-everything',
         kind: '不可逆警告',
-        line: 'HanglaProto.vue:1100',
-        template: '忘掉全部记忆',
-        dom: /忘掉全部记忆/,
-        why: '全页唯一不可撤销的动作（连撤销栈一起清）。标签本身写明作用域与不可逆性，见 D 组断言',
+        line: 'HanglaProto.vue:1143',
+        template: '忘掉全部（不可撤销）',
+        dom: /忘掉全部（不可撤销）/,
+        why: '全页唯一不可撤销的动作（连撤销栈一起清）。标签写明作用域与不可逆性，见 D 组断言',
     },
 ]
 
@@ -278,7 +278,7 @@ describe('/hangla 必需信息核对（限额 / 单位 / 不可逆警告）', ()
 
         // ---- 调试面板：不可逆动作的标签 ----
         await findButton(w, '看状态')!.trigger('click')
-        await waitFor(() => w.text().includes('忘掉全部记忆'))
+        await waitFor(() => w.text().includes('忘掉全部（不可撤销）'))
         expect(norm(w.text())).toMatch(REQUIRED_INFO.find((r) => r.id === 'forget-everything')!.dom!)
         expect(nz(w.text())).toMatch(/可撤销 N \/ 可重做 N/)
         seen.push('forget-everything')
@@ -380,13 +380,13 @@ describe('/hangla 必需信息核对（限额 / 单位 / 不可逆警告）', ()
         await waitFor(() => undoSteps() === beforeRemove + 1)
         expect(undoSteps(), '删除层级必须可撤销').toBe(beforeRemove + 1)
 
-        // 4) 忘掉全部记忆：全页唯一不可逆的动作 —— 连撤销栈一起清，标签自述作用域
+        // 4) 忘掉全部：全页唯一不可逆的动作 —— 连撤销栈一起清，标签写明「（不可撤销）」
         await findButton(w, '看状态')!.trigger('click')
-        await waitFor(() => w.text().includes('忘掉全部记忆'))
+        await waitFor(() => w.text().includes('忘掉全部（不可撤销）'))
         expect(undoSteps(), '清空之前撤销栈里确实有步数').toBeGreaterThan(0)
-        await findButton(w, '忘掉全部记忆')!.trigger('click')
+        await findButton(w, '忘掉全部（不可撤销）')!.trigger('click')
         await waitFor(() => undoSteps() === 0)
-        expect(undoSteps(), '忘掉全部记忆不可逆：撤销栈必须被清空（正因如此标签写明「全部」）').toBe(0)
+        expect(undoSteps(), '忘掉全部不可逆：撤销栈必须被清空（正因如此标签写明「（不可撤销）」）').toBe(0)
     })
 
 })
