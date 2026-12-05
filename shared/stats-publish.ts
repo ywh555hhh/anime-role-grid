@@ -173,28 +173,46 @@ export function shouldSuppressStats(contributors: number): boolean {
  *   - 每个候选的票数 = `COUNT(DISTINCT s.user_hash)`；
  *   - 票数 >= k 的候选按票数降序取前 `topPerSlot` 个；
  *   - 票数 < k 的候选不出现，按格子把票数合计成一个 `其他` 行；该行只在
- *     合计 >= k 时出现，且排在所在格子的最后（外层的 `ORDER BY is_other`）。
+ *     **合计 >= k 且桶内独立贡献者 >= k** 时出现（见下），且排在所在格子的最后
+ *     （外层的 `ORDER BY is_other`）。
+ *   - 桶为什么要两个条件：一个人可以在同一个格子里投多个候选（客户端能这么发，
+ *     模板槽位也可能重名），`SUM(votes)` 会把同一个人按候选重复累加，于是
+ *     「1 个人投了 3 个候选」能凑出 `其他: 3`，等于把「这一格只有 1 个人在投」
+ *     换个说法讲出来。所以展示仍用合计（票数语义），准入额外要求
+ *     `COUNT(DISTINCT user_hash) >= k`。两个数都从同一份「候选 × 用户」中间结果
+ *     算出来，**不额外扫一遍表**。
  *
  * 调用方只需 `.bind(templateId)`；`topPerSlot` 与 k 都在构造时以字面量写入
  * （两者都是本文件的常量，不是外部输入）。
  */
 export function buildTemplateStatsSql(topPerSlot: number = STATS_TOP_PER_SLOT): string {
     return `
-    WITH agg AS (
-        SELECT i.slot_label             AS slot,
-               i.item_category          AS cat,
-               i.bangumi_id             AS bid,
-               MAX(i.character_name)    AS cname,
-               MAX(i.img_url)           AS img,
-               COUNT(DISTINCT s.user_hash) AS votes
+    WITH per_cand_user AS MATERIALIZED (
+        -- 一次扫描就落到「候选 × 用户」粒度：一个 user 一行，因此后面的 COUNT(*)
+        -- 就是 COUNT(DISTINCT user_hash)，而同一个用户投多个候选时会保留多行 ——
+        -- 这正是下面 其他 桶要判「是不是同一个人凑出来的」所需的原始信息。
+        SELECT i.slot_label          AS slot,
+               i.item_category       AS cat,
+               i.bangumi_id          AS bid,
+               s.user_hash           AS uh,
+               MAX(i.character_name) AS cname,
+               MAX(i.img_url)        AS img
         FROM saves s
         JOIN save_items i ON i.save_id = s.id
         WHERE s.template_id = ?
           AND ${STATS_HASH_VERSION_PREDICATE}
           AND i.bangumi_id IS NOT NULL AND i.bangumi_id > 0
+        GROUP BY i.slot_label, i.item_category, i.bangumi_id, s.user_hash
+    ),
+    agg AS (
         -- 按实体聚合（而不是按客户端给的名字）：同名不同 id 不能共用门槛。
         -- item_category 也在键里：character / subject 的 id 是两套命名空间。
-        GROUP BY i.slot_label, i.item_category, i.bangumi_id
+        SELECT slot, cat, bid,
+               MAX(cname) AS cname,
+               MAX(img)   AS img,
+               COUNT(*)   AS votes
+        FROM per_cand_user
+        GROUP BY slot, cat, bid
     ),
     published AS (
         SELECT slot, cname, bid, img, votes
@@ -211,15 +229,25 @@ export function buildTemplateStatsSql(topPerSlot: number = STATS_TOP_PER_SLOT): 
         FROM agg
         WHERE votes < ${STATS_MIN_CONTRIBUTORS}
         GROUP BY slot
+    ),
+    merged_users AS (
+        -- 桶内独立贡献者：同一个 user 投多个被抑制候选只算一个人。
+        SELECT p.slot AS slot, COUNT(DISTINCT p.uh) AS contributors
+        FROM per_cand_user p
+        JOIN agg a ON a.slot = p.slot AND a.bid = p.bid AND a.cat IS p.cat
+        WHERE a.votes < ${STATS_MIN_CONTRIBUTORS}
+        GROUP BY p.slot
     )
     SELECT slot, cname, bid, img, votes, 0 AS is_other, rn AS ord
     FROM ranked
     WHERE rn <= ${topPerSlot}
     UNION ALL
-    SELECT slot, '${STATS_OTHER_BUCKET_LABEL}' AS cname, NULL AS bid, NULL AS img, votes,
+    SELECT m.slot, '${STATS_OTHER_BUCKET_LABEL}' AS cname, NULL AS bid, NULL AS img, m.votes,
            1 AS is_other, 0 AS ord
-    FROM merged
-    WHERE votes >= ${STATS_MIN_CONTRIBUTORS}
+    FROM merged m
+    JOIN merged_users u ON u.slot = m.slot
+    WHERE m.votes >= ${STATS_MIN_CONTRIBUTORS}
+      AND u.contributors >= ${STATS_MIN_CONTRIBUTORS}
     ORDER BY is_other ASC, slot ASC, ord ASC`;
 }
 

@@ -120,28 +120,52 @@ const TRENDING_WINDOW_COLUMN = {
  * 移除后预期约 1.4M 行。
  */
 const TRENDING_SQL = `
-WITH agg AS MATERIALIZED (
+WITH per_cand_user AS MATERIALIZED (
+    -- 一次扫描落到「候选 × 用户」粒度：SUM(in24h) 就是 24h 的独立贡献者数，
+    -- 而同一用户投多个候选会保留多行 —— 下面 hidden 要用它判「桶是不是同一个人
+    -- 投多个候选凑出来的」。
     SELECT si.bangumi_id AS id,
+           s.user_hash   AS uh,
+           MAX(CASE WHEN s.created_at > strftime('%s','now') - 86400  THEN 1 ELSE 0 END) AS in24h,
+           MAX(CASE WHEN s.created_at > strftime('%s','now') - 604800 THEN 1 ELSE 0 END) AS inWeek,
            MAX(si.character_name) AS name,
-           MAX(si.img_url)        AS image,
-           COUNT(DISTINCT CASE WHEN s.created_at > strftime('%s','now') - 86400  THEN s.user_hash END) AS c24h,
-           COUNT(DISTINCT CASE WHEN s.created_at > strftime('%s','now') - 604800 THEN s.user_hash END) AS cWeek,
-           COUNT(DISTINCT s.user_hash) AS cAll
+           MAX(si.img_url)        AS image
     FROM save_items si
     JOIN saves s ON si.save_id = s.id
     WHERE si.item_category = 'character'
-    GROUP BY si.bangumi_id
+    GROUP BY si.bangumi_id, s.user_hash
 ),
--- 候选级抑制：与 /api/stats 同一条 k 口径，只是聚合维度不同（热榜没有模板维度）。
--- 每个周期都把「独立贡献者 < k」的候选的票数合计起来，但**不传回候选本身**的
--- 名字/id —— 只留按周期的三个合计值（is_other = 1 的那一行）。
-hidden AS (
+agg AS (
+    SELECT id,
+           MAX(name)  AS name,
+           MAX(image) AS image,
+           SUM(in24h) AS c24h,
+           SUM(inWeek) AS cWeek,
+           COUNT(*)   AS cAll
+    FROM per_cand_user
+    GROUP BY id
+),
+-- 候选级抑制：与 /api/stats 同一条 k 口径（c 列 = 独立贡献者数）。
+-- 每个周期都把「1 <= 票数 < k」的候选的票数合计（s 列）与**独立贡献者数**（u 列）
+-- 一起算出来：只有两者都 >= k 才发布 其他，否则「1 个人投 3 个候选」能凑出
+-- 其他: 3，等于把「只有 1 个人在投」换个说法讲出来。
+hidden_votes AS (
+    -- 票数合计只在候选粒度上求和（跟用户行 join 会把每个候选重复计票）
     SELECT SUM(CASE WHEN c24h >= 1 AND c24h < ${STATS_MIN_CONTRIBUTORS} THEN c24h ELSE 0 END) AS s24h,
            SUM(CASE WHEN cWeek >= 1 AND cWeek < ${STATS_MIN_CONTRIBUTORS} THEN cWeek ELSE 0 END) AS sWeek,
            SUM(CASE WHEN cAll  >= 1 AND cAll  < ${STATS_MIN_CONTRIBUTORS} THEN cAll  ELSE 0 END) AS sAll
     FROM agg
+),
+hidden_users AS (
+    -- 独立贡献者数：同一个人投多个被抑制候选只算一个人
+    SELECT COUNT(DISTINCT CASE WHEN a.c24h >= 1 AND a.c24h < ${STATS_MIN_CONTRIBUTORS} AND p.in24h = 1 THEN p.uh END) AS u24h,
+           COUNT(DISTINCT CASE WHEN a.cWeek >= 1 AND a.cWeek < ${STATS_MIN_CONTRIBUTORS} AND p.inWeek = 1 THEN p.uh END) AS uWeek,
+           COUNT(DISTINCT CASE WHEN a.cAll  >= 1 AND a.cAll  < ${STATS_MIN_CONTRIBUTORS} THEN p.uh END) AS uAll
+    FROM per_cand_user p
+    JOIN agg a ON a.id = p.id
 )
-SELECT 0 AS is_other, id, name, image, c24h, cWeek, cAll
+SELECT 0 AS is_other, id, name, image, c24h, cWeek, cAll,
+       NULL AS u24h, NULL AS uWeek, NULL AS uAll
 FROM agg
 WHERE id IN (
     SELECT id FROM (SELECT id FROM agg WHERE c24h  >= ${STATS_MIN_CONTRIBUTORS} ORDER BY c24h  DESC LIMIT ${TRENDING_LIMIT})
@@ -151,8 +175,10 @@ WHERE id IN (
     SELECT id FROM (SELECT id FROM agg WHERE cAll  >= ${STATS_MIN_CONTRIBUTORS} ORDER BY cAll  DESC LIMIT ${TRENDING_LIMIT})
 )
 UNION ALL
-SELECT 1 AS is_other, NULL AS id, '${STATS_OTHER_BUCKET_LABEL}' AS name, NULL AS image, s24h, sWeek, sAll
-FROM hidden
+SELECT 1 AS is_other, NULL AS id, '${STATS_OTHER_BUCKET_LABEL}' AS name, NULL AS image,
+       v.s24h, v.sWeek, v.sAll, u.u24h, u.uWeek, u.uAll
+FROM hidden_votes v
+CROSS JOIN hidden_users u
 `;
 
 interface TrendingRow {
@@ -164,7 +190,18 @@ interface TrendingRow {
     c24h: number;
     cWeek: number;
     cAll: number;
+    /** 被抑制候选在各周期的**独立贡献者数**（只有 hidden 行有值） */
+    u24h: number | null;
+    uWeek: number | null;
+    uAll: number | null;
 }
+
+/** 各周期对应的「桶内独立贡献者数」列（`其他` 准入要用） */
+const TRENDING_HIDDEN_USERS = {
+    '24h': 'u24h',
+    week: 'uWeek',
+    all: 'uAll',
+} as const;
 
 interface TrendingItem {
     name: string;
@@ -198,9 +235,13 @@ async function refreshTrending(db: D1Database): Promise<{ aggRows: number; writt
                 count: countOf(row),
             }));
 
-        // `其他`：合计 >= k 才出现，只报合计、不报有几个候选，固定排最后。
+        // `其他`：合计 >= k **且桶内独立贡献者 >= k** 才出现（一个人投多个候选
+        // 不能把桶凑过门槛）；只报合计、不报有几个候选，固定排最后。
         const hiddenVotes = hiddenRow ? countOf(hiddenRow) : 0;
-        if (hiddenVotes >= STATS_MIN_CONTRIBUTORS) {
+        const hiddenUsers = hiddenRow
+            ? Number(hiddenRow[TRENDING_HIDDEN_USERS[period]]) || 0
+            : 0;
+        if (hiddenVotes >= STATS_MIN_CONTRIBUTORS && hiddenUsers >= STATS_MIN_CONTRIBUTORS) {
             top.push({
                 name: STATS_OTHER_BUCKET_LABEL,
                 id: null,

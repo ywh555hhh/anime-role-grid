@@ -274,6 +274,35 @@ const MANY_PLUS_BUCKET: SeedSave[] = [
     { user: 'hidden-b1', items: [{ bangumiId: 5001, name: '隐藏 B' }] },
 ]
 
+/**
+ * 一个贡献者在同一格子里投了三个候选：三个候选各 1 票，票数合计 3，但只有 1 个人。
+ * 桶的准入必须看**独立贡献者**，不能只看票数合计，否则等于把「这一格只有 1 个人」
+ * 用 `其他: 3` 讲出来。模板门槛靠另一个格子（3 个人投 X）凑够。
+ */
+const ONE_USER_THREE_CANDIDATES: SeedSave[] = [
+    {
+        user: 'lone-voter',
+        items: [
+            { bangumiId: 42, name: '候选 A' },
+            { bangumiId: 43, name: '候选 B' },
+            { bangumiId: 44, name: '候选 C' },
+        ],
+    },
+    { user: 'other-1', items: [{ bangumiId: 7, name: '副推角色', slot: '副推' }] },
+    { user: 'other-2', items: [{ bangumiId: 7, name: '副推角色', slot: '副推' }] },
+    { user: 'other-3', items: [{ bangumiId: 7, name: '副推角色', slot: '副推' }] },
+]
+
+/** 对照组：三个不同的人各投一个候选（合计 3 且独立贡献者 3）→ 桶应该出现 */
+const THREE_USERS_THREE_CANDIDATES: SeedSave[] = [
+    { user: 'voter-a', items: [{ bangumiId: 42, name: '候选 A' }] },
+    { user: 'voter-b', items: [{ bangumiId: 43, name: '候选 B' }] },
+    { user: 'voter-c', items: [{ bangumiId: 44, name: '候选 C' }] },
+    { user: 'other-1', items: [{ bangumiId: 7, name: '副推角色', slot: '副推' }] },
+    { user: 'other-2', items: [{ bangumiId: 7, name: '副推角色', slot: '副推' }] },
+    { user: 'other-3', items: [{ bangumiId: 7, name: '副推角色', slot: '副推' }] },
+]
+
 // ---------------------------------------------------------------- 两条路径
 
 async function callStatsApi(db: unknown): Promise<{
@@ -416,6 +445,32 @@ describe('候选的键是 Bangumi 实体 id，不是客户端给的名字', () =
             expect(slots.本命[0].count).toBe(STATS_MIN_CONTRIBUTORS)
             expect(slots.本命[0].name).toBeTruthy()
         }
+    })
+})
+
+describe('合并桶按独立贡献者准入，不只按票数合计', () => {
+    it('一个人投了 3 个候选（合计 3、独立贡献者 1）→ 桶不出现，该格子整块消失', async () => {
+        const { api, snapshot } = await bothPaths(ONE_USER_THREE_CANDIDATES)
+
+        // 本命：三个候选各 1 票全被抑制，但桶的独立贡献者只有 1 < k → 不发布
+        const expected = {
+            副推: [{ name: '副推角色', id: 7, image: null, count: 3 }],
+        }
+        expect(api).toEqual(expected)
+        expect(snapshot).toEqual(expected)
+        expect(JSON.stringify(api)).not.toContain(STATS_OTHER_BUCKET_LABEL)
+        expect(JSON.stringify(api)).not.toContain('候选 A')
+    })
+
+    it('对照组：3 个不同的人各投 1 个候选（合计 3、独立贡献者 3）→ 桶合计 3 出现', async () => {
+        const { api, snapshot } = await bothPaths(THREE_USERS_THREE_CANDIDATES)
+
+        const expected = {
+            副推: [{ name: '副推角色', id: 7, image: null, count: 3 }],
+            本命: [other(3)],
+        }
+        expect(api).toEqual(expected)
+        expect(snapshot).toEqual(expected)
     })
 })
 

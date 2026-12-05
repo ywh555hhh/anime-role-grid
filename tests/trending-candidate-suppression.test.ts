@@ -221,11 +221,49 @@ const TWO_RECENT: SeedSave[] = [
     { user: 'voter-2', items: [A] },
 ]
 
+/**
+ * 一个人在同一天投了三个不同候选：每个候选 1 票、合计 3，但独立贡献者只有 1 个。
+ * 桶的准入必须看独立贡献者，不能只看票数合计，否则 `其他: 3` 就等于告诉别人
+ * 「今天只有 1 个人在投」。
+ */
+const ONE_USER_THREE_CANDIDATES: SeedSave[] = [
+    { user: 'lone-voter', items: [A, B, C] },
+]
+
+/** 对照组：3 个不同的人各投 1 个候选（合计 3、独立贡献者 3）→ 桶应该出现 */
+const THREE_USERS_THREE_CANDIDATES: SeedSave[] = [
+    { user: 'voter-1', items: [A] },
+    { user: 'voter-2', items: [B] },
+    { user: 'voter-3', items: [C] },
+]
+
 beforeEach(() => {
     cacheStore.clear()
 })
 
 // ---------------------------------------------------------------- 用例
+
+describe('合并桶按独立贡献者准入，不只按票数合计', () => {
+    it('一个人投了 3 个候选（合计 3、独立贡献者 1）→ 三个周期都不出现 `其他`', async () => {
+        const { sqlite, db } = makeD1()
+        seed(sqlite, ONE_USER_THREE_CANDIDATES)
+        await refresh(sqlite, db)
+
+        for (const period of ['24h', 'week', 'all']) {
+            expect(readSnapshot(sqlite, period)).toEqual([])
+        }
+        const { json } = await callTrendingApi(db, '24h')
+        expect(json).toEqual({ results: [] })
+    })
+
+    it('对照组：3 个不同的人各投 1 个候选 → `其他` 合计 3 出现', async () => {
+        const { sqlite, db } = makeD1()
+        seed(sqlite, THREE_USERS_THREE_CANDIDATES)
+        await refresh(sqlite, db)
+
+        expect(readSnapshot(sqlite, '24h')).toEqual([otherEntry(3)])
+    })
+})
 
 describe('热榜候选级抑制（与统计同一条 k 口径）', () => {
     it('24h 里 2 票 + 1 票 → 榜上无具名候选，`其他` 合计 3', async () => {
