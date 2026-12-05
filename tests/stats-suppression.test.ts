@@ -160,7 +160,8 @@ const snapshotOf = (payload: unknown, updatedAt = Math.floor(Date.now() / 1000))
 })
 
 const writes = (calls: DbCall[]) =>
-    calls.filter((c) => /INSERT OR REPLACE INTO statistics_cache/i.test(c.sql))
+    // 写入是条件 UPSERT（`INSERT … ON CONFLICT DO UPDATE`），不再是 INSERT OR REPLACE
+    calls.filter((c) => /INSERT INTO statistics_cache/i.test(c.sql))
 
 beforeEach(async () => {
     await flush()

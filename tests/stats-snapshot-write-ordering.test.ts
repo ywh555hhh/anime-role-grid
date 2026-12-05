@@ -7,11 +7,11 @@
  * 结果是用哪一版数据算的」比较。O6 要求用**两个真实顺序**跑一遍，并给出确定性结论 ——
  * 这一组用例就是这个结论：
  *
- *   1. 同一份数据、同一条共用 SQL → 谁先谁后，最终行内容都一样（口径是一致的，
+ *   1. 同一份数据、同一条共用 SQL → 谁先谁后，最终发布的**内容**都一样（口径唯一，
  *      不存在「Worker 一套、读端一套」）。
- *   2. **已知缺口**：不同时间点的两次计算，后写者无条件赢 —— 哪怕它算的是更旧的
- *      数据。这条用例把「谁赢、为什么（`INSERT OR REPLACE` 没有版本比较）」钉成
- *      事实；将来若能版 UPSERT 落地，这条会失败，届时按新行为改写它（那才是修好）。
+ *   2. **条件 UPSERT 生效**：payload 里带 `computedAt`（编码时刻），写入时只有
+ *      「不早于行里已有结果」才覆盖 —— 更早算出、更晚落库的结果会被拒绝，不再
+ *      出现「Worker 旧结果盖掉读端新结果」（backlog P2，`STATS_SNAPSHOT_UPSERT_SQL`）。
  *
  * 用真实 SQLite 跑：读取端 `functions/api/stats/<id>` 的 handler + 快照 Worker 的
  * `/refresh`，都写真实语句。
@@ -19,7 +19,7 @@
 import { DatabaseSync } from 'node:sqlite'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { onRequestGet as statsHandler } from '../functions/api/stats/[templateId]'
-import { decodeStatsSnapshot } from '../shared/stats-publish'
+import { STATS_SNAPSHOT_UPSERT_SQL, decodeStatsSnapshot } from '../shared/stats-publish'
 import worker from '../workers/snapshot-refresh/src/index'
 
 const TEMPLATE = 'sixxy'
@@ -194,10 +194,18 @@ function storedRow(sqlite: DatabaseSync): { data: string; updated_at: number } {
     return row
 }
 
-/** 行的「内容」：去掉版本包装里的时间无关部分，只看发布结果 */
+/** 行的「内容」：去掉版本包装（含 computedAt），只看发布结果 */
 function publishedOf(sqlite: DatabaseSync): unknown {
     return decodeStatsSnapshot(JSON.parse(storedRow(sqlite).data))
 }
+
+/** 行里的 computedAt（没有就是 0） */
+function computedAtOf(data: string): number {
+    const parsed = JSON.parse(data) as { computedAt?: number }
+    return Number(parsed.computedAt ?? 0)
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 beforeEach(() => {
     cacheStore.clear()
@@ -274,52 +282,80 @@ describe('一个快照行、两个写入方', () => {
                 await readViaApi(db)
                 await runWorker(sqlite, db)
             }
-            runs.push(storedRow(sqlite).data)
+            // computedAt 是编码时刻，两次跑必然不同；比的是发布结果本身
+            runs.push(JSON.stringify(publishedOf(sqlite)))
         }
 
         expect(runs[0]).toBe(runs[1])
     })
 
-    it('已知缺口（P2，尚未修）：不同时间点的两次计算，后写者无条件赢，不看数据新旧', async () => {
+    it('更早算出的结果晚落库 → 被拒绝，行里仍是更新的结果', async () => {
         const { sqlite, db } = makeD1()
         seedD1(sqlite)
 
-        // 1) 用 D1 算一次（S1）
+        // 1) 用 D1 算一次（S1：更早的计算）
         cacheStore.clear()
         await readViaApi(db)
         const s1 = storedRow(sqlite).data
         expect(decodeStatsSnapshot(JSON.parse(s1))).toEqual({
             本命: [{ name: '角色 A', id: 42, image: null, count: 3 }],
         })
+        const s1ComputedAt = computedAtOf(s1)
 
-        // 2) 数据推进到 D2，再用 D2 算一次（S2）
+        // 保证下一次编码的时间戳严格更晚（毫秒级）
+        await sleep(5)
+
+        // 2) 数据推进到 D2，再用 D2 算一次（S2：更新的计算）
         evolveToD2(sqlite)
         sqlite.prepare('DELETE FROM statistics_cache').run()
         cacheStore.clear()
         await readViaApi(db)
+        const s2 = storedRow(sqlite).data
         expect(publishedOf(sqlite)).toEqual({
             本命: [
                 { name: '角色 A', id: 42, image: null, count: 3 },
                 { name: '角色 B', id: 7, image: null, count: 3 },
             ],
         })
+        expect(computedAtOf(s2)).toBeGreaterThan(s1ComputedAt)
 
-        // 3) 模拟「更早开始、更晚落库」的写方：把 S1 原样写回去（两端用的都是这条语句）
+        // 3) 模拟「更早开始、更晚落库」的写方：把 S1 用**同一条** UPSERT 语句写回去
         sqlite
-            .prepare(
-                'INSERT OR REPLACE INTO statistics_cache (template_id, period, data, updated_at) VALUES (?, ?, ?, ?)',
-            )
+            .prepare(STATS_SNAPSHOT_UPSERT_SQL)
             .run(TEMPLATE, 'all', s1, Math.floor(Date.now() / 1000))
         cacheStore.clear()
 
-        // 结论（确定性）：后写者赢，读端看到的是**更旧**的 D1 结果。
-        // 这是 backlog「Worker 旧快照覆盖读端新结果」那条 P2，实现是
-        // `INSERT OR REPLACE` 没有「结果基于哪版数据」的比较；修法是条件 UPSERT。
-        // 将来这条变成「旧结果被拒绝」时，本用例必须按新行为改写（那时才算修好）。
+        // 结论（确定性）：S1 的 computedAt 更小 → 条件 UPSERT 拒绝覆盖，读端仍是 D2
+        expect(storedRow(sqlite).data).toBe(s2)
         const finalRead = await readViaApi(db)
         expect(finalRead.source).toBe('ROW')
         expect(finalRead.json).toEqual({
-            本命: [{ name: '角色 A', id: 42, image: null, count: 3 }],
+            本命: [
+                { name: '角色 A', id: 42, image: null, count: 3 },
+                { name: '角色 B', id: 7, image: null, count: 3 },
+            ],
+        })
+    })
+
+    it('更新的结果晚落库 → 正常覆盖（不是一律拒绝）', async () => {
+        const { sqlite, db } = makeD1()
+        seedD1(sqlite)
+        await runWorker(sqlite, db)
+        const older = storedRow(sqlite).data
+
+        await sleep(5)
+        evolveToD2(sqlite)
+        sqlite.prepare('DELETE FROM statistics_cache').run()
+        cacheStore.clear()
+        await readViaApi(db)
+
+        const newer = storedRow(sqlite).data
+        expect(computedAtOf(newer)).toBeGreaterThan(computedAtOf(older))
+        expect(publishedOf(sqlite)).toEqual({
+            本命: [
+                { name: '角色 A', id: 42, image: null, count: 3 },
+                { name: '角色 B', id: 7, image: null, count: 3 },
+            ],
         })
     })
 })

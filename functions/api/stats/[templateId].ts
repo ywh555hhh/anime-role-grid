@@ -2,6 +2,7 @@ import {
     STATS_CONTRIBUTOR_PREDICATE,
     STATS_HASH_VERSION_PREDICATE,
     STATS_SNAPSHOT_VERSION,
+    STATS_SNAPSHOT_UPSERT_SQL,
     buildTemplateStatsSql,
     decodeStatsSnapshot,
     encodeStatsSnapshot,
@@ -355,15 +356,18 @@ async function countContributors(env: Env, templateId: string): Promise<number> 
     return Number(row?.contributors ?? 0)
 }
 
-/** 写回 v2 快照：读端（本文件 + 快照 Worker）只认带版本号的格式 */
+/**
+ * 写回快照：读端（本文件 + 快照 Worker）只认带版本号的格式。
+ *
+ * 走共用的条件 UPSERT（`STATS_SNAPSHOT_UPSERT_SQL`）：快照 Worker 可能「更早开始
+ * 计算、更晚落库」，没有版本比较时它会把这里刚算好的新结果盖掉（backlog P2）。
+ */
 async function writeStatsSnapshot(
     env: Env,
     templateId: string,
     data: StatsPublication,
 ): Promise<void> {
-    await env.DB.prepare(
-        `INSERT OR REPLACE INTO statistics_cache (template_id, period, data, updated_at) VALUES (?, ?, ?, ?)`
-    )
+    await env.DB.prepare(STATS_SNAPSHOT_UPSERT_SQL)
         .bind(
             templateId,
             STATS_PERIOD,

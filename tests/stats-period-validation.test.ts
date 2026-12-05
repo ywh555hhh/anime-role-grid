@@ -178,7 +178,7 @@ describe('/api/stats/<templateId> period 与 templateId 校验', () => {
         expect(await res.text()).toContain('char1')
         await flush()
 
-        const insert = calls.find((c) => /INSERT OR REPLACE INTO statistics_cache/i.test(c.sql))
+        const insert = calls.find((c) => /INSERT INTO statistics_cache/i.test(c.sql))
         expect(insert).toBeDefined()
         // bind: templateId, period, data, updated_at —— period 必须是 'all'
         expect(insert!.binds[1]).toBe('all')

@@ -42,6 +42,7 @@ import {
     STATS_HASH_VERSION_PREDICATE,
     STATS_MIN_CONTRIBUTORS,
     STATS_OTHER_BUCKET_LABEL,
+    STATS_SNAPSHOT_UPSERT_SQL,
     TRENDING_SNAPSHOT_VERSION,
     buildTemplateStatsSql,
     encodeStatsSnapshot,
@@ -385,10 +386,10 @@ async function refreshStats(
                 ? suppressedStats()
                 : computed[j] ?? {};
             cacheWrites.push(
+                // 条件 UPSERT：本批次算得比行里已有的结果早，就不覆盖（读端可能已经
+                // 用更新的数据重算过，见 shared/stats-publish.ts 的同名常量）。
                 db
-                    .prepare(
-                        'INSERT OR REPLACE INTO statistics_cache (template_id, period, data, updated_at) VALUES (?, ?, ?, ?)',
-                    )
+                    .prepare(STATS_SNAPSHOT_UPSERT_SQL)
                     // period 固定为 'all'：/api/stats 只会请求这一档
                     .bind(
                         target.template_id,

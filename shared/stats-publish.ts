@@ -265,25 +265,67 @@ export function isSuppressedStats(value: unknown): value is SuppressedStats {
     );
 }
 
-/** 带版本号的快照：`{v, slots}` 或 `{v, suppressed:true}` */
+/** 带版本号的快照：`{v, computedAt, slots}` 或 `{v, computedAt, suppressed:true}` */
 export interface StatsSnapshot {
     v: typeof STATS_SNAPSHOT_VERSION;
+    /**
+     * 这段结果是用**什么时候的数据**算出来的（编码时刻，毫秒）。
+     *
+     * 用途只有一个：两个写入方（读端按需重算 / 快照 Worker 批量刷新）对同一行
+     * `UPSERT` 时，用「谁算得更晚」决定谁赢，避免「更早开始、更晚落库」的结果把
+     * 更新的结果盖掉（backlog P2）。读端不展示它、也不参与任何隐私判断。
+     */
+    computedAt?: number;
     slots?: StatsSlots;
     suppressed?: true;
     minContributors?: number;
 }
 
-/** 把发布结果编码成可落库的快照 */
-export function encodeStatsSnapshot(payload: StatsPublication): StatsSnapshot {
+/**
+ * 把发布结果编码成可落库的快照。
+ *
+ * `computedAt` 默认取当前时刻（= 这段结果算出来的时间），由 `STATS_SNAPSHOT_UPSERT_SQL`
+ * 用来拒绝「更旧的计算结果覆盖更新的结果」。测试里可以显式传时间戳。
+ */
+export function encodeStatsSnapshot(
+    payload: StatsPublication,
+    computedAt: number = Date.now(),
+): StatsSnapshot {
     if (isSuppressedStats(payload)) {
         return {
             v: STATS_SNAPSHOT_VERSION,
+            computedAt,
             suppressed: true,
             minContributors: STATS_MIN_CONTRIBUTORS,
         };
     }
-    return { v: STATS_SNAPSHOT_VERSION, slots: payload };
+    return { v: STATS_SNAPSHOT_VERSION, computedAt, slots: payload };
 }
+
+/**
+ * 写统计快照的语句（读端与快照 Worker 共用）。
+ *
+ * 为什么要条件 UPSERT 而不是 `INSERT OR REPLACE`：两端都写同一个
+ * `(template_id, period)` 行。Worker 是「先批量算、再批量落」——一个 8 个模板的
+ * 批次算到一半时，读端可能已经用更新的数据算完并写入；随后这批**更早算出**的
+ * 结果落库就把新结果盖掉了（下一次边缘缓存未命中就从 ROW 返回旧结果）。
+ *
+ * 判定依据是 payload 里的 `computedAt`（编码时刻）：只有当新写入不早于行里已有的
+ * 计算时间时才覆盖。读端对未知版本本来就当 miss，所以「旧版本行没有 computedAt」
+ * 被当作 0，任何一次新写入都能覆盖它。
+ *
+ * 残余风险：`Date.now()` 在 Pages 与 Worker 之间可能有毫秒级偏差；这只会让极小
+ * 概率的「几乎同时」的两次计算顺序不分，不会退回「旧的一定能盖新的」。
+ */
+export const STATS_SNAPSHOT_UPSERT_SQL = `
+INSERT INTO statistics_cache (template_id, period, data, updated_at)
+VALUES (?, ?, ?, ?)
+ON CONFLICT(template_id, period) DO UPDATE SET
+    data = excluded.data,
+    updated_at = excluded.updated_at
+WHERE CAST(COALESCE(json_extract(statistics_cache.data, '$.computedAt'), 0) AS INTEGER)
+   <= CAST(COALESCE(json_extract(excluded.data, '$.computedAt'), 0) AS INTEGER)
+`;
 
 /**
  * 解析落库的快照。
