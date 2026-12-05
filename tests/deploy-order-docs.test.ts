@@ -38,6 +38,11 @@ describe('上线顺序文档', () => {
         expect(doc).toMatch(/模板级/)
     })
 
+    it('冒烟检查覆盖 `其他` 桶的形状（other 标记与合计 >= k）', () => {
+        expect(doc).toContain('other: true')
+        expect(doc).toContain('CANDIDATE-BUCKET-RISK.md')
+    })
+
     it('包含上线当天要盯的指标、回滚步骤与检查清单', () => {
         expect(doc).toContain('rows_read')
         expect(doc).toMatch(/回滚/)

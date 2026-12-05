@@ -91,6 +91,9 @@ curl -s "https://oshigrid.me/api/trending?period=24h" | head -c 400
 ```bash
 # ① 统计：正常模板 200，且不要因为桶而 500
 curl -s -o /dev/null -w "%{http_code}\n" "https://oshigrid.me/api/stats/classic?period=all"
+# ①b 桶的形状：`其他` 行必须带 other: true、count >= 3（没有桶时这一条查不到，属正常）
+curl -s "https://oshigrid.me/api/stats/classic?period=all" \
+  | grep -o '{"name":"其他"[^}]*}' || echo "（本模板当前没有 其他 行，正常）"
 # ② 热榜：空榜也必须是 200（快照缺失时的既定行为）
 curl -s -o /dev/null -w "%{http_code}\n" "https://oshigrid.me/api/trending?period=24h"
 # ③ 首页 / 保存（不受本轮影响，但用来确认 Pages 构建没坏）
@@ -137,4 +140,5 @@ curl -s -o /dev/null -w "%{http_code}\n" "https://oshigrid.me/"
 - [ ] `statistics_cache` 里 `v = 3` 的行数在下降
 - [ ] D1 `rows_read` 当日累计 < 300 万（留出余量）
 - [ ] 冒烟三条 200
+- [ ] `其他` 行带 `other: true`、`count >= 3`（无桶时为空，正常）；取舍见 `docs/CANDIDATE-BUCKET-RISK.md`
 - [ ] 回滚负责人 / 回滚命令已确认（第 4 节）
