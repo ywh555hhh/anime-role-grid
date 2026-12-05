@@ -199,11 +199,13 @@ const A = { bangumiId: 42, name: '角色 A' }
 const B = { bangumiId: 7, name: '角色 B' }
 const C = { bangumiId: 8, name: '角色 C' }
 
+/** 热榜的 `其他` 条目：带显式 `other: true` 标记（前端不靠 id/名字识别） */
 const otherEntry = (count: number) => ({
     name: STATS_OTHER_BUCKET_LABEL,
     id: null,
     image: null,
     count,
+    other: true as const,
 })
 
 /** 24h 窗口里 2 票 + 1 票：两个候选都不足 k */

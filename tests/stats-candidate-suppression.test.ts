@@ -180,11 +180,16 @@ const A = { bangumiId: 42, name: '角色 A' }
 const B = { bangumiId: 7, name: '角色 B' }
 const C = { bangumiId: 8, name: '角色 C' }
 
+/**
+ * `其他` 汇总桶的完整形状：服务端会给它写显式 `other: true` 标记
+ * （前端不靠名字识别，见 src/types.ts 的 isOtherBucket）。
+ */
 const other = (count: number) => ({
     name: STATS_OTHER_BUCKET_LABEL,
     id: null,
     image: null,
     count,
+    other: true as const,
 })
 
 /** 3 个独立贡献者分布在 2 个候选：A 拿 2、B 拿 1（模板门槛刚好满足） */

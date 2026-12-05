@@ -307,6 +307,8 @@ interface StatsRow {
     bid: number | null
     img: string | null
     votes: number
+    /** 1 = 该格子被抑制候选的合计（`其他` 行）；0 = 真实候选 */
+    is_other: number
 }
 
 interface StatsCandidate {
@@ -404,6 +406,8 @@ async function updateStats(env: Env, templateId: string): Promise<StatsPublicati
             id: row.bid,
             image: row.img,
             count: row.votes,
+            // 显式标记，前端据此把桶当汇总行而不是第 N 名（见 shared/stats-publish.ts）
+            ...(Number(row.is_other) === 1 ? { other: true as const } : {}),
         })
     }
 

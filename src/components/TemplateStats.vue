@@ -3,7 +3,7 @@ import { ref, onMounted, computed } from 'vue'
 import { useRoute } from 'vue-router'
 import { api } from '~/services/api'
 import { proxyImage } from '~/logic/imageUrl'
-import { sortStatsCandidates } from '~/logic/statsOrder'
+import { buildStatsSlotView } from '~/logic/statsOrder'
 
 const route = useRoute()
 const loading = ref(false)
@@ -17,28 +17,25 @@ const dashboardData = computed(() => {
         // Convert object { "slot1": [...], "slot2": [...] } to Array
         const entries = Object.entries(rawData.value as Record<string, any[]>)
         return entries.map(([label, candidates]) => {
-            // Defensive Copy & Sort
+            // Defensive Copy；把「名次候选」与「`其他` 汇总桶」拆开：
+            // 桶的 count 是合计，不能参与排名、不能当进度条分母
+            // （见 src/logic/statsOrder.ts 的 buildStatsSlotView）。
             const safeCandidates = Array.isArray(candidates) ? [...candidates] : []
             return {
                 label,
-                // 票数降序，但 `其他` 合并桶固定最后（它的 count 是合计，
-                // 按票数排会压过真实候选；见 src/logic/statsOrder.ts）
-                candidates: sortStatsCandidates(safeCandidates)
+                ...buildStatsSlotView(safeCandidates),
             }
-        }).filter(item => item.candidates.length > 0)
+        // 只剩桶也要显示（否则该格子会整块消失）
+        }).filter(item => item.ranked.length > 0 || item.other)
     } catch (e) {
         console.error('Data parsing error', e)
         return []
     }
 })
 
-const totalVotes = computed(() => {
-    let sum = 0
-    dashboardData.value.forEach(slot => {
-        slot.candidates.forEach(c => sum += (c.count || 0))
-    })
-    return sum
-})
+const totalVotes = computed(() =>
+    dashboardData.value.reduce((sum, slot) => sum + slot.totalVotes, 0)
+)
 
 async function fetchData() {
     const id = route.params.id as string
@@ -129,17 +126,17 @@ onMounted(() => {
                 <!-- Header: Fixed -->
                 <div class="p-3 border-b border-gray-50 flex justify-between items-center bg-gray-50/50">
                     <div class="text-xs font-bold text-gray-400 uppercase tracking-wider truncate" :title="slot.label">{{ slot.label }}</div>
-                    <div class="text-[10px] bg-gray-100 text-gray-500 px-1.5 py-0.5 rounded-full font-mono">{{ slot.candidates.length }}</div>
+                    <div class="text-[10px] bg-gray-100 text-gray-500 px-1.5 py-0.5 rounded-full font-mono">{{ slot.ranked.length }}</div>
                 </div>
 
                 <!-- Scrollable Body -->
                 <div class="flex-1 overflow-y-auto p-3 custom-scrollbar">
                     
                     <!-- Top 1 (Prominent) -->
-                    <div v-if="slot.candidates[0]" class="flex items-center gap-3 mb-4 pb-4 border-b border-gray-50 border-dashed">
+                    <div v-if="slot.ranked[0]" class="flex items-center gap-3 mb-4 pb-4 border-b border-gray-50 border-dashed">
                         <div class="relative shrink-0">
                             <img 
-                                :src="proxyImage(slot.candidates[0].image)" 
+                                :src="proxyImage(slot.ranked[0].image)" 
                                 class="w-14 h-14 rounded-lg object-cover object-top shadow-sm border border-gray-100"
                             />
                             <div class="absolute -top-1.5 -left-1.5 bg-yellow-400 text-white rounded-full p-0.5 shadow-sm">
@@ -147,15 +144,15 @@ onMounted(() => {
                             </div>
                         </div>
                         <div class="flex-1 min-w-0">
-                            <div class="font-bold text-gray-800 text-sm truncate leading-tight">{{ slot.candidates[0].name }}</div>
-                            <div class="text-xs text-primary font-bold mt-0.5">{{ slot.candidates[0].count }} 票</div>
+                            <div class="font-bold text-gray-800 text-sm truncate leading-tight">{{ slot.ranked[0].name }}</div>
+                            <div class="text-xs text-primary font-bold mt-0.5">{{ slot.ranked[0].count }} 票</div>
                         </div>
                     </div>
 
                     <!-- Others List -->
                     <div class="space-y-2.5">
                         <div 
-                            v-for="(cand, idx) in slot.candidates.slice(1)" 
+                            v-for="(cand, idx) in slot.ranked.slice(1)" 
                             :key="idx"
                             class="flex items-center gap-2 group"
                         >
@@ -164,6 +161,15 @@ onMounted(() => {
                             <span class="flex-1 truncate text-xs text-gray-600 group-hover:text-black transition-colors">{{ cand.name }}</span>
                             <span class="text-[10px] text-gray-400 font-mono bg-gray-50 px-1 rounded">{{ cand.count }}</span>
                         </div>
+                    </div>
+
+                    <!-- 汇总桶：不当名次、不给候选名，只报合计 -->
+                    <div
+                        v-if="slot.other"
+                        class="mt-3 pt-3 border-t border-dashed border-gray-100 flex items-center justify-between"
+                    >
+                        <span class="text-[11px] text-gray-400">其他（独立投票人数不足 3 人的候选）</span>
+                        <span class="text-[10px] text-gray-400 font-mono bg-gray-50 px-1 rounded">{{ slot.other.count }} 票</span>
                     </div>
                 </div>
             </div>

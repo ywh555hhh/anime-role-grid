@@ -206,6 +206,7 @@ async function refreshTrending(db: D1Database): Promise<{ aggRows: number; writt
                 id: null,
                 image: null,
                 count: hiddenVotes,
+                other: true,
             });
         }
 
@@ -260,11 +261,13 @@ interface StatsRow {
     bid: number | null;
     img: string | null;
     votes: number;
+    /** 1 = 该格子被抑制候选的合计（`其他` 行）；0 = 真实候选 */
+    is_other: number;
 }
 
 type StatsBySlot = Record<
     string,
-    Array<{ name: string; id: number | null; image: string | null; count: number }>
+    Array<{ name: string; id: number | null; image: string | null; count: number; other?: true }>
 >;
 
 /**
@@ -292,6 +295,8 @@ async function computeTemplateStats(db: D1Database, templateId: string): Promise
             id: row.bid,
             image: row.img,
             count: row.votes,
+            // 与读取端一致：桶带显式标记，前端不靠名字识别
+            ...(Number(row.is_other) === 1 ? { other: true as const } : {}),
         });
     }
     return bySlot;

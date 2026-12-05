@@ -121,6 +121,14 @@ export interface PublishedCandidate {
     id: number | null;
     image: string | null;
     count: number;
+    /**
+     * 显式「这是合并桶」标记（只有 `其他` 行为 true，真实候选不写这个字段）。
+     *
+     * 为什么不用 `name === '其他'` 判断：名字来自客户端，一个正 ID 的真实候选
+     * 完全可以叫「其他」；靠字符串判断会把它误当成汇总行（不给名次、不计分母）。
+     * 前端 `isOtherBucket()` 只认这个标记。
+     */
+    other?: true;
 }
 
 /** 形如 { [格子标签]: 候选列表 } */

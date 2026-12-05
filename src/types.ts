@@ -84,6 +84,13 @@ export interface StatsCandidate {
      * （不是人数），口径见 shared/stats-publish.ts。
      */
     count: number;
+    /**
+     * 显式「这是合并桶」标记（服务端只给 `其他` 行写）。
+     *
+     * 判断桶**只能用这个字段**：名字来自客户端，一个正 ID 的真实候选完全可以叫
+     * 「其他」，靠字符串判断会把它当成汇总行（不给名次、不计分母）。
+     */
+    other?: true;
 }
 
 /**
@@ -95,9 +102,9 @@ export interface StatsCandidate {
  */
 export const STATS_OTHER_BUCKET_LABEL = '其他';
 
-/** 这个候选是不是 `其他` 合并桶（无名字、无图、count 是合计） */
-export function isOtherBucket(candidate: Pick<StatsCandidate, 'name'>): boolean {
-    return candidate.name === STATS_OTHER_BUCKET_LABEL;
+/** 这个候选是不是 `其他` 合并桶（只认服务端写的显式标记，不认名字） */
+export function isOtherBucket(candidate: Pick<StatsCandidate, 'other'>): boolean {
+    return candidate.other === true;
 }
 
 /**

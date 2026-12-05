@@ -28,9 +28,9 @@ const trendingLoading = ref(true)
  * 热榜的 `其他` 合并桶：与模板统计同一条 k 口径（独立投票人数不足 3 人的候选
  * 不出名字、不单独展示，只按周期报一个合计）。它没有 id，不能当成可点选的候选。
  */
-const otherTrending = computed(() => trendingList.value.find((item: any) => item.id == null) ?? null)
-/** 可以点进搜索/添加的具名候选（桶不在里面） */
-const rankedTrending = computed(() => trendingList.value.filter((item: any) => item.id != null))
+const otherTrending = computed(() => trendingList.value.find((item: any) => item.other === true) ?? null)
+/** 可以点进搜索/添加的具名候选（桶不在里面；只认服务端写的 `other` 标记，不认 id/名字） */
+const rankedTrending = computed(() => trendingList.value.filter((item: any) => item.other !== true))
 // UX优化: 记住用户上次选择的热门榜单周期，避免每次都要重新点击
 const activePeriod = useStorage<'12h' | '24h' | 'week' | 'all'>('anime-grid-trending-period', 'week')
 

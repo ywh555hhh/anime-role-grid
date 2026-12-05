@@ -3,6 +3,7 @@ import { ref, computed } from 'vue'
 import { useGridStore } from '~/stores/gridStore'
 import { proxyImage } from '~/logic/imageUrl'
 import { isSuppressedStats, type StatsCandidate } from '~/types'
+import { buildStatsSlotView } from '~/logic/statsOrder'
 
 const store = useGridStore()
 const isOpen = ref(false)
@@ -25,11 +26,11 @@ const sortedStats = computed(() => {
     return Object.entries(statsSlots.value)
         .map(([label, candidates]) => ({
             label,
-            candidates,
-            // 进度条分母：票数最高的候选（候选为空时下面会被过滤掉）
-            topCount: candidates[0]?.count ?? 0,
+            // 名次候选与 `其他` 汇总桶拆开：桶的 count 是合计，不参与排名/分母
+            ...buildStatsSlotView(candidates),
         }))
-        .filter(item => item.candidates.length > 0)
+        // 只剩桶也要显示
+        .filter(item => item.ranked.length > 0 || item.other)
 })
 
 function toggleOpen() {
@@ -113,7 +114,7 @@ function handleLoad() {
                 <div class="space-y-3">
                     <!-- Top 3 Candidates -->
                     <div 
-                        v-for="(cand, idx) in slot.candidates.slice(0, 3)"
+                        v-for="(cand, idx) in slot.ranked.slice(0, 3)"
                         :key="cand.id ?? cand.name"
                         class="flex items-center gap-3"
                     >
@@ -141,6 +142,15 @@ function handleLoad() {
                         <span class="text-[10px] font-mono text-gray-400 tabular-nums shrink-0">
                             {{ cand.count }}票
                         </span>
+                    </div>
+
+                    <!-- 汇总桶：不当名次、不给候选名，只报合计 -->
+                    <div
+                        v-if="slot.other"
+                        class="flex items-center justify-between border-t border-dashed border-gray-100 pt-2.5"
+                    >
+                        <span class="text-[11px] text-gray-400">其他（不足 3 人的候选）</span>
+                        <span class="text-[10px] font-mono text-gray-400">{{ slot.other.count }}票</span>
                     </div>
                 </div>
             </div>
