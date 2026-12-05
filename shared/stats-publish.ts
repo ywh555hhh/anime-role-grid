@@ -321,9 +321,12 @@ export function encodeStatsSnapshot(
  * 残余风险：`Date.now()` 在 Pages 与 Worker 之间可能有毫秒级偏差；这只会让极小
  * 概率的「几乎同时」的两次计算顺序不分，不会退回「旧的一定能盖新的」。
  *
- * 坏行处理：`json_extract` 遇到非法 JSON 会直接抛 `malformed JSON`（COALESCE 接不住），
- * 那样「读端发现坏行 → 重算 → 覆盖」的自愈路径会 503。所以先用 `json_valid` 判一次，
- * 坏行按 0 处理（任何新写入都能覆盖它）。
+ * 坏行处理：自愈路径（读端发现坏行 → 重算 → 覆盖）必须永远能写进去，所以旧行的
+ * 时间戳只有在这三个条件都成立时才参与比较，否则按 0：
+ *   1. `json_valid` —— 否则 `json_extract` 会直接抛 `malformed JSON`（COALESCE 接不住）→ 503；
+ *   2. `$.v` = 当前快照版本 —— 旧版本行读端本来就不认；
+ *   3. 外层结构可解（`$.slots` 是对象，或 `suppressed = 1`）且 `$.computedAt` 是整数 ——
+ *      `{v:4, slots: []}` 这类「合法 JSON 但结构坏」的行同样要被覆盖。
  */
 export const STATS_SNAPSHOT_UPSERT_SQL = `
 INSERT INTO statistics_cache (template_id, period, data, updated_at)
@@ -332,12 +335,20 @@ ON CONFLICT(template_id, period) DO UPDATE SET
     data = excluded.data,
     updated_at = excluded.updated_at
 WHERE CAST(
+        -- 只信任「当前版本 + 外层结构可解 + computedAt 是整数」的旧行：
+        -- 合法 JSON 但结构坏的行（例如 {v:4, slots: []}）或旧版本行，读端本来就会拒绝
+        -- 它，若让它的时间戳参与比较，重算写回会更新 0 行、后续请求一直重算。
         CASE WHEN json_valid(statistics_cache.data)
-             THEN COALESCE(json_extract(statistics_cache.data, '$.computedAt'), 0)
+                  AND CAST(json_extract(statistics_cache.data, '$.v') AS INTEGER) = ${STATS_SNAPSHOT_VERSION}
+                  AND json_type(statistics_cache.data, '$.computedAt') = 'integer'
+                  AND (json_type(statistics_cache.data, '$.slots') = 'object'
+                       OR json_extract(statistics_cache.data, '$.suppressed') = 1)
+             THEN json_extract(statistics_cache.data, '$.computedAt')
              ELSE 0 END AS INTEGER)
    <= CAST(
         CASE WHEN json_valid(excluded.data)
-             THEN COALESCE(json_extract(excluded.data, '$.computedAt'), 0)
+                  AND json_type(excluded.data, '$.computedAt') = 'integer'
+             THEN json_extract(excluded.data, '$.computedAt')
              ELSE 0 END AS INTEGER)
 `;
 

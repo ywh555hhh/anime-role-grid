@@ -51,11 +51,14 @@ describe('上线顺序文档', () => {
         expect(doc).toMatch(/模板级/)
     })
 
-    it('4.5.8 记录了修法 A 的三条残余（不许声称「慢计算交错已彻底修好」）', () => {
-        expect(doc).toContain('修法 A 的残余')
+    it('4.5.8 写明写入时序已修（A + 采样后移），且三条修法都在', () => {
+        expect(doc).toContain('已修（A + 采样后移）')
         expect(doc).toContain('开始时刻 ≠ 聚合读取时刻')
-        expect(doc).toContain('不写抑制快照')
+        expect(doc).toContain('不再写抑制快照')
+        expect(doc).toContain('readAt')
         expect(doc).toContain('json_type')
+        // 修法 B 暂缓的理由必须写明（不是忘了）
+        expect(doc).toContain('修法 B（数据版本令牌）暂不做')
     })
 
     it('产品结论三选项 + 建议都在（Wayne 要拍的那条）', () => {

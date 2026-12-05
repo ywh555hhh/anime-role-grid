@@ -366,14 +366,17 @@ async function writeStatsSnapshot(
     env: Env,
     templateId: string,
     data: StatsPublication,
-    /** 本次重算**开始**的时刻（不是编码时刻），见 `updateStats` 的注释 */
-    computedAt: number,
+    /**
+     * 本次重算**读完聚合数据的那一刻**（不是请求开始、也不是编码时刻）。
+     * 见 `updateStats` 里的长注释：取样点必须在聚合返回之后。
+     */
+    readAt: number,
 ): Promise<void> {
     await env.DB.prepare(STATS_SNAPSHOT_UPSERT_SQL)
         .bind(
             templateId,
             STATS_PERIOD,
-            JSON.stringify(encodeStatsSnapshot(data, computedAt)),
+            JSON.stringify(encodeStatsSnapshot(data, readAt)),
             Math.floor(Date.now() / 1000),
         )
         .run()
@@ -381,11 +384,11 @@ async function writeStatsSnapshot(
 
 // The Heavy Lifter
 async function updateStats(env: Env, templateId: string): Promise<StatsPublication> {
-    // `computedAt` 必须取「开始重算的时刻」，不是「编码时刻」：
-    // 我们要挡的是「这份结果基于旧数据」，而 `saves` 只追加 —— 后开始的重算一定看到
-    // 不比先开始的旧的数据，所以「开始时刻」是「基于哪版输入」的正确代理。
-    // 取编码时刻时，慢计算交错（先开始、晚算完）会以更大的时间戳覆盖更新的结果。
-    const startedAt = Date.now()
+    // `computedAt` 取的是**读完聚合数据的那一刻**（`readAt`），不是请求开始、也不是编码时刻：
+    //   - 取「编码时刻」→ 「先开始、后算完」的慢批次会以更大时间戳覆盖更新的结果；
+    //   - 取「请求开始时刻」→ 请求若在「开始 → 执行聚合」之间被拖慢（冷启动、D1 排队），
+    //     它会读到**更新**的数据却带**更旧**的时间戳，结果被拒绝、库里留下更旧的计数。
+    // 所以取样点必须紧贴聚合返回；名字也叫 `readAt`，别再叫 startedAt（会误导）。
 
     // 0) 发布门槛：独立贡献者不足的模板不聚合、只写抑制快照。
     //    放在最前面，既避免从精确票数反推出个人选择，也省掉一次重聚合。
@@ -406,6 +409,8 @@ async function updateStats(env: Env, templateId: string): Promise<StatsPublicati
     const { results } = await env.DB.prepare(buildTemplateStatsSql())
         .bind(templateId)
         .all<StatsRow>()
+    // 聚合已经读完（这一刻看到的才是「这份结果基于的数据」）
+    const readAt = Date.now()
 
     // 只按格子分组，不再做任何抑制判断
     const statsBySlot: StatsBySlot = {}
@@ -424,7 +429,7 @@ async function updateStats(env: Env, templateId: string): Promise<StatsPublicati
     }
 
     // Write back to cache (带版本号的快照；读端只认当前版本的格式)
-    await writeStatsSnapshot(env, templateId, statsBySlot, startedAt)
+    await writeStatsSnapshot(env, templateId, statsBySlot, readAt)
 
     return statsBySlot
 }

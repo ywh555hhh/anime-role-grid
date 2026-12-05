@@ -289,6 +289,100 @@ describe('复核第二轮：哈希版本 / NULL 哈希 / 坏 JSON / 无 id', () 
         expect(JSON.stringify(json)).not.toContain('角色 A')
     })
 
+    it('[P3] 合法但结构坏的行（v4 + slots: []）不能挡住自愈写回', async () => {
+        const { sqlite, db } = makeD1()
+        seed(sqlite, [
+            { user: 'a1', items: [{ bangumiId: 42, name: '角色 A' }] },
+            { user: 'a2', items: [{ bangumiId: 42, name: '角色 A' }] },
+            { user: 'a3', items: [{ bangumiId: 42, name: '角色 A' }] },
+        ])
+        // 合法 JSON、版本号也对，但 `slots` 是数组（读端 decode 会拒绝），
+        // 且带着一个很大的 computedAt —— 不加结构校验的话这次重算写回会更新 0 行。
+        sqlite
+            .prepare(
+                'INSERT OR REPLACE INTO statistics_cache (template_id, period, data, updated_at) VALUES (?, ?, ?, ?)',
+            )
+            .run(
+                TEMPLATE,
+                'all',
+                JSON.stringify({ v: 4, computedAt: Date.now() + 1e9, slots: [] }),
+                Math.floor(Date.now() / 1000),
+            )
+
+        const res = await callStats(db)
+        expect(res.status).toBe(200)
+        expect(res.json).toEqual({
+            本命: [{ name: '角色 A', id: 42, image: null, count: 3 }],
+        })
+        // 行已被合法快照覆盖（自愈成功）
+        const row = sqlite
+            .prepare('SELECT data FROM statistics_cache WHERE template_id = ? AND period = ?')
+            .get(TEMPLATE, 'all') as { data: string }
+        expect(decodeStatsSnapshot(JSON.parse(row.data))).toEqual({
+            本命: [{ name: '角色 A', id: 42, image: null, count: 3 }],
+        })
+    })
+
+    it('[P3] 旧版本行即使带很大的 computedAt 也能被覆盖', async () => {
+        const { sqlite, db } = makeD1()
+        seed(sqlite, [
+            { user: 'a1', items: [{ bangumiId: 42, name: '角色 A' }] },
+            { user: 'a2', items: [{ bangumiId: 42, name: '角色 A' }] },
+            { user: 'a3', items: [{ bangumiId: 42, name: '角色 A' }] },
+        ])
+        sqlite
+            .prepare(
+                'INSERT OR REPLACE INTO statistics_cache (template_id, period, data, updated_at) VALUES (?, ?, ?, ?)',
+            )
+            .run(
+                TEMPLATE,
+                'all',
+                JSON.stringify({
+                    v: 3,
+                    computedAt: Date.now() + 1e9,
+                    slots: { 本命: [{ name: '旧角色', id: 1, image: null, count: 9 }] },
+                }),
+                Math.floor(Date.now() / 1000),
+            )
+
+        const res = await callStats(db)
+        expect(res.status).toBe(200)
+        expect(res.json).toEqual({
+            本命: [{ name: '角色 A', id: 42, image: null, count: 3 }],
+        })
+        expect(JSON.stringify(res.json)).not.toContain('旧角色')
+    })
+
+    it('[P2] 当前版本、结构合法、但 computedAt 更晚的行仍然受保护（不是一律放行）', async () => {
+        const { sqlite, db } = makeD1()
+        seed(sqlite, [
+            { user: 'a1', items: [{ bangumiId: 42, name: '角色 A' }] },
+            { user: 'a2', items: [{ bangumiId: 42, name: '角色 A' }] },
+            { user: 'a3', items: [{ bangumiId: 42, name: '角色 A' }] },
+        ])
+        const futureRow = {
+            v: 4,
+            computedAt: Date.now() + 1e9,
+            slots: { 本命: [{ name: '更新的结果', id: 7, image: null, count: 3 }] },
+        }
+        sqlite
+            .prepare(
+                'INSERT OR REPLACE INTO statistics_cache (template_id, period, data, updated_at) VALUES (?, ?, ?, ?)',
+            )
+            .run(
+                TEMPLATE,
+                'all',
+                JSON.stringify(futureRow),
+                Math.floor(Date.now() / 1000),
+            )
+
+        // 读端会拿这份（结构合法的）快照当 ROW 直接返回，不重算 → 不会被更旧的写入覆盖
+        const res = await callStats(db)
+        expect(res.json).toEqual({
+            本命: [{ name: '更新的结果', id: 7, image: null, count: 3 }],
+        })
+    })
+
     it('[P3] 热榜不把「没有 Bangumi id」的条目算进 `其他` 的合计', async () => {
         const { sqlite, db } = makeD1()
         seed(sqlite, [

@@ -428,22 +428,62 @@ describe('一个快照行、两个写入方', () => {
         expect(decodeStatsSnapshot(JSON.parse(storedRow(sqlite).data))).toEqual(slotsFromD2)
     })
 
-    it('真：慢查询下 `computedAt` 仍是「开始时刻」而不是「编码时刻」（修法 A 的直接守卫）', async () => {
+    /**
+     * 守卫 2（**测的是「读取时刻」，不是「请求开始」**）：
+     * `computedAt` 必须贴近**聚合查询返回的时刻**。早期版本把取样点放在请求入口，
+     * 那样请求若在「入口 → 执行聚合」之间被拖慢，会读到更新的数据却带更旧的时间戳，
+     * 结果被拒绝、库里留下更旧的计数。**看到 `readAt` 这个名字就是以读取时刻为准。**
+     */
+    it('真：慢聚合下 `computedAt` 贴近「聚合返回时刻」，而不是请求开始或编码时刻', async () => {
         const { sqlite } = makeD1()
         seedD1(sqlite)
 
-        // 让聚合查询慢 80ms：编码时刻会在请求进入 ~80ms 之后，开始时刻则不会。
-        const slow = makeSlowDb(sqlite, 80)
+        const delayMs = 80
+        const slow = makeSlowDb(sqlite, delayMs)
 
         const before = Date.now()
         cacheStore.clear()
         await readViaApi(slow)
         const after = Date.now()
-        expect(after - before).toBeGreaterThanOrEqual(80)
+        expect(after - before).toBeGreaterThanOrEqual(delayMs)
 
         const written = computedAtOf(storedRow(sqlite).data)
-        // 若退回「编码时刻」，written ≈ after（≥ before+80）；这里要求它贴近开始时刻。
-        expect(written - before).toBeLessThan(50)
+        // ① 不早于「聚合返回」（≈ before + delay）：若退回请求开始，这里会差一个 delay
+        expect(written).toBeGreaterThanOrEqual(before + delayMs - 20)
+        // ② 也不晚于响应结束（即不是编码时刻之后才取的值）
+        expect(written).toBeLessThanOrEqual(after)
+    })
+
+    /**
+     * 守卫 3：**慢聚合不能让「更旧读数」的结果获得更大的时间戳**。
+     * 两次读：第一次慢（读到 3 票），第二次也慢但更晚（读到 4 票）。
+     * 时间戳必须跟着「读取时刻」走 —— 后读的更大 —— 否则后读的结果会被先读的挡住。
+     */
+    it('真：后读到的更新结果一定拿到更大的 `computedAt`（慢聚合不影响顺序）', async () => {
+        const { sqlite, db } = makeD1()
+        seedD1(sqlite)
+
+        const slow = makeSlowDb(sqlite, 50)
+        cacheStore.clear()
+        await readViaApi(slow)
+        const first = storedRow(sqlite).data
+
+        await sleep(5)
+        evolveToD2(sqlite) // 现在是 4 个人（A 3 + B 3）
+        sqlite.prepare('DELETE FROM statistics_cache').run()
+        cacheStore.clear()
+        await readViaApi(slow)
+        const second = storedRow(sqlite).data
+
+        expect(computedAtOf(second)).toBeGreaterThan(computedAtOf(first))
+        // 第二次基于更多数据，且它拿到了更大的时间戳 → 不会被第一次挡住
+        expect(publishedOf(sqlite)).toEqual({
+            本命: [
+                { name: '角色 A', id: 42, image: null, count: 3 },
+                { name: '角色 B', id: 7, image: null, count: 3 },
+            ],
+        })
+        void db
     })
 
     it('更新的结果晚落库 → 正常覆盖（不是一律拒绝）', async () => {

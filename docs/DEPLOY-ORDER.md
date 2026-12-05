@@ -337,30 +337,25 @@ npx wrangler d1 execute anime-grid-db --remote --json --command \
   "SELECT SUM(c) AS total, MAX(c) AS max_per_template, COUNT(*) AS templates FROM (SELECT template_id, COUNT(*) AS c FROM (SELECT DISTINCT s.template_id AS template_id, i.slot_label, i.item_category, i.bangumi_id, s.user_hash FROM save_items i JOIN saves s ON i.save_id = s.id WHERE i.bangumi_id IS NOT NULL AND i.bangumi_id > 0) GROUP BY template_id)"
 ```
 
-### 4.5.8 修法 A 的残余（第三轮复核报的 3 条，冻结期未改）
+### 4.5.8 写入时序：**已修（A + 采样后移）**
 
-A 把「编码时刻」换成「开始时刻」，修掉了「先开始、后算完」的那一半；复核用真实读端 +
-内存 SQLite 又找出三条，都属于**同一类：取样时刻离「真正读数据」还差一步**。
+第三轮复核在「修法 A（取样 = 重算开始时刻）」上又找出三条，都属于同一类：
+**取样时刻离「真正读数据」还差一步**。已全部修掉（冻结前最后一批写路径改动）。
 
-1. **[P2] 开始时刻 ≠ 聚合读取时刻。** `startedAt` 在 `updateStats()` 入口取，而聚合 SQL
-   在其后才发。若某请求在「取时刻 → 执行聚合」之间被拖慢（冷启动、D1 排队），它会读到
-   **更新**的数据却带着**更旧**的时间戳 → 它的结果被拒绝，库里留下另一个请求更旧的计数。
-   方向上是「更保守」（票数更少、更容易 suppressed），不泄露、但会少显示。
-   修法：把取样点移到**聚合查询返回之后**（或让聚合 SQL 在同一次读取里返回一个单调的
-   数据版本，由 UPSERT 比较它 —— 即修法 B）。
-2. **[P2] Worker 的抑制判断取在枚举时，时间戳取在批次开始时。** 第 N 个模板在枚举时只有
-   2 人（判定 suppressed），等批次期间涨到 3 人、读端先写好榜单，Worker 随后用更大的
-   `computedAt` 把旧的 `suppressed` 写回去（并把 `updated_at` 写回更早的时间）。
-   修法：**Worker 干脆不写抑制快照**（读端本来就不写，抑制随时可能解除），或时间戳取样
-   放在 `computeTemplateStats()` 返回之后。
-3. **[P3] 合法 JSON 的坏行仍会挡住自愈。** `json_valid` 只挡非法 JSON；`slots: []` 的 v4 行、
-   带大时间戳的非当前版本行，读端会拒绝，但它们的 `computedAt` 参与比较 → 重算写回更新
-   0 行，后续请求一直重算。修法：`json_extract` 前再校验 `$.v = STATS_SNAPSHOT_VERSION`、
-   `json_type($.computedAt) = 'integer'`，否则按 0 处理。
+| # | 问题 | 修法 |
+| --- | --- | --- |
+| 1 | **开始时刻 ≠ 聚合读取时刻**：请求若在「入口 → 执行聚合」之间被拖慢，会读到更新的数据却带更旧的时间戳 → 被拒绝，库里留下更旧的计数 | 取样点移到**聚合查询返回之后**；变量改名 `startedAt` → **`readAt`**（名字就是要说明它指的是读取时刻，不是请求开始） |
+| 2 | **Worker 的抑制判断取在枚举时、时间戳取在批次开始**：涨到 3 人后，Worker 仍可能把旧的 `suppressed` 用更大的时间戳写回、覆盖读端刚算好的榜单 | **Worker 不再写抑制快照**（读端本来就不写，两边一致）。抑制只代表「枚举那一刻不足 3 人」，写进去只会用过期判断覆盖新榜单，并让下一次冷读白重算 |
+| 3 | **合法 JSON 的坏行挡住自愈**：`{v:4, slots: []}`、带大时间戳的旧版本行，读端会拒绝，但其时间戳参与比较 → 重算写回更新 0 行、后续请求一直重算 | UPSERT 只信任**「当前版本 + 外层结构可解 + `computedAt` 是整数」**的旧行（`$.v` / `json_type($.slots)` / `json_type($.computedAt)`），否则按 0 —— 与坏 JSON 同一路径 |
 
-> 三条都不改变「当前结果比修前更安全」这个判断（错的方向都是「显示更少」），所以**没有在
-> 冻结期改码**。下次允许动写入路径时按 1 → 2 → 3 的顺序修；1 修好后建议直接升级到修法 B
-> （数据版本令牌），能把「取样时刻」这一类问题一次消掉。
+**守卫（`tests/stats-snapshot-write-ordering.test.ts`，都注明「测的是读取时刻」）**
+- 慢计算交错（原 `it.fails`）：先开始、后算完的旧结果不得覆盖更新的结果 —— **绿**；
+- 慢聚合 80ms：`computedAt` 必须**贴近聚合返回时刻**，既不早于它、也不晚于响应结束；
+- 后读到的更新结果必须拿到**更大**的 `computedAt`（慢聚合不影响顺序）。
+
+**修法 B（数据版本令牌）暂不做**：它能一次消掉「取样时刻」这类问题（比较单调的数据版本
+而不是时钟），代价是每模板多一次查询。A + 采样后移已覆盖绝大多数情形；**等真的观测到
+「时间戳与数据版本错位」再上**，不要为了更准而先加一次查询。
 
 ### 4.5.4 结论
 

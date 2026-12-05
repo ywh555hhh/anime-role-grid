@@ -47,7 +47,6 @@ import {
     buildTemplateStatsSql,
     encodeStatsSnapshot,
     shouldSuppressStats,
-    suppressedStats,
 } from '../../../shared/stats-publish';
 
 interface Env {
@@ -333,11 +332,17 @@ type StatsBySlot = Record<
  * SQL 已在里面按格子截到前 STATS_TOP_PER_SLOT，不把该模板的全部
  * (slot, character) 组合传回来；`其他` 桶不计入这个上限。
  */
-async function computeTemplateStats(db: D1Database, templateId: string): Promise<StatsBySlot> {
+async function computeTemplateStats(
+    db: D1Database,
+    templateId: string,
+): Promise<{ slots: StatsBySlot; readAt: number }> {
     const { results } = await db
         .prepare(buildTemplateStatsSql())
         .bind(templateId)
         .all<StatsRow>();
+    // `computedAt` 取「读完聚合数据的那一刻」：比「请求/批次开始」更贴近「基于哪版数据」，
+    // 也不会像「编码时刻」那样让慢批次以更大时间戳覆盖更新的结果。
+    const readAt = Date.now();
 
     const bySlot: StatsBySlot = {};
     for (const row of results) {
@@ -351,7 +356,7 @@ async function computeTemplateStats(db: D1Database, templateId: string): Promise
             ...(Number(row.is_other) === 1 ? { other: true as const } : {}),
         });
     }
-    return bySlot;
+    return { slots: bySlot, readAt };
 }
 
 async function refreshStats(
@@ -380,25 +385,23 @@ async function refreshStats(
 
     for (let i = 0; i < templates.length; i += STATS_CONCURRENCY) {
         const chunk = templates.slice(i, i + STATS_CONCURRENCY);
-        // 每个模板的「开始重算时刻」= `computedAt`（不是编码时刻）。
-        // `saves` 只追加，后开始一定看到不旧的数据，所以它是「基于哪版输入」的代理；
-        // 取编码时刻会让「先开始、晚算完」的慢批次覆盖更新的结果。
-        const startedAtPerTemplate = chunk.map(() => Date.now());
+        // 贡献者不足的模板不跑重聚合（结果本来也要被抑制）。
+        //
+        // 并且**不写抑制快照**：抑制只代表「枚举这一刻不足 3 人」，随时可能凑够；
+        // 写进去只会用一个过期的判断（连同一个更晚的时间戳）覆盖读端刚算好的榜单，
+        // 让下一次冷读白重算一遍。读端本来就不写抑制快照，这里与它保持一致。
         const computed = await Promise.all(
             chunk.map((t) =>
                 shouldSuppressStats(t.contributors)
-                    // 贡献者不足的模板不跑重聚合（结果本来也要被抑制），
-                    // 直接写抑制快照 —— 与 functions/api/stats 同一条发布规则。
                     ? Promise.resolve(null)
                     : computeTemplateStats(db, t.template_id),
             ),
         );
 
         for (let j = 0; j < chunk.length; j++) {
-            const target = chunk[j];
-            const payload = shouldSuppressStats(target.contributors)
-                ? suppressedStats()
-                : computed[j] ?? {};
+            const result = computed[j];
+            if (!result) continue;
+            const payload = result.slots;
             cacheWrites.push(
                 // 条件 UPSERT：本批次算得比行里已有的结果早，就不覆盖（读端可能已经
                 // 用更新的数据重算过，见 shared/stats-publish.ts 的同名常量）。
@@ -406,9 +409,9 @@ async function refreshStats(
                     .prepare(STATS_SNAPSHOT_UPSERT_SQL)
                     // period 固定为 'all'：/api/stats 只会请求这一档
                     .bind(
-                        target.template_id,
+                        chunk[j].template_id,
                         'all',
-                        JSON.stringify(encodeStatsSnapshot(payload, startedAtPerTemplate[j])),
+                        JSON.stringify(encodeStatsSnapshot(payload, result.readAt)),
                         now,
                     ),
             );
