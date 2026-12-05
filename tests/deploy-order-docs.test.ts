@@ -43,6 +43,14 @@ describe('上线顺序文档', () => {
         expect(doc).toContain('CANDIDATE-BUCKET-RISK.md')
     })
 
+    it('「已知边界」节回答了四个问题（绕过路径 / 桶会不会永远不出来 / rows_read / 结论）', () => {
+        expect(doc).toContain('已知边界')
+        expect(doc).toContain('独立 IP') // ① user_hash 用的是 IP
+        expect(doc).toContain('成员猜测') // 残余：已知目标 + 2 IP 的 yes/no 预言机
+        expect(doc).toContain('哈希') // merged_users 与 0008 的关系
+        expect(doc).toContain('34.2%') // rows_read 上界（含临时表）
+    })
+
     it('包含上线当天要盯的指标、回滚步骤与检查清单', () => {
         expect(doc).toContain('rows_read')
         expect(doc).toMatch(/回滚/)

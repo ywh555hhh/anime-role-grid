@@ -27,6 +27,30 @@ All agents modifying this codebase **MUST** adhere to these rules. Deviations wi
 *   **WHY:** The app uses `createGlobalState` + `useStorage` for persistence. Component-local state is lost on refresh.
 *   **Forbidden:** Do not create parallel stores or use `Pinia` (unless explicitly refactoring the whole app). Stick to the existing VueUse pattern.
 
+### 1.3b SQL 聚合：`JOIN` 之后先问「这行被放大了几倍」
+
+*   **RULE:** 任何在 `JOIN` 的结果上做 `SUM` / `COUNT` 的地方，**先明确每一行的粒度**；
+    `COUNT(DISTINCT …)` / `SUM` 只有在该粒度就是「你要数的那件事」时才成立。
+*   **WHY:** `JOIN` 是一对多时会**放大行数**，而 `SUM` 会忠实地把放大的行加起来 ——
+    **它不报错，只是数字变大**，而且往往只有在「答案刚好等于某个已知值」的测试里才会暴露。
+*   **真实案例（2026-12-05，本仓库）：** 热榜 `其他` 桶的第一版这样写：
+    ```sql
+    -- 错：per_cand_user 与 agg 是一对多（一个候选有多行用户），
+    -- 在 join 结果上 SUM(a.c24h) 会把每个候选按「它的用户行数」重复计票
+    SELECT SUM(CASE WHEN a.c24h < 3 THEN a.c24h END) AS s24h, COUNT(DISTINCT p.uh)
+    FROM per_cand_user p JOIN agg a ON a.id = p.id;
+    ```
+    fixture 是「2 票 + 1 票 → 合计 3」，结果跑出 `其他: 5`（2 的候选有 2 行 → 计了 4，
+    1 的候选 1 行 → 计了 1）。**没有任何报错**，是新写的断言（`expect(...).toEqual([other(3)])`）
+    当场逮到的。修法：把两种聚合拆成两个 CTE —— 票数合计只在**候选粒度**（`agg`）上求和，
+    独立贡献者数在**join 粒度**上 `COUNT(DISTINCT uh)`。
+*   **ACTION（改 SQL 前的三问）：**
+    1. 这个 `JOIN` 是一对一还是一对多？（一对多 → 行被放大）
+    2. 我要数的东西是「行数」还是「去重后的实体数」？（后者用 `COUNT(DISTINCT 键)`，不要 `COUNT(*)`）
+    3. `SUM` 的每一项，在放大后的粒度上是否仍然只该被算一次？
+*   **守门：** 这类 bug 只能靠「答案可被手算」的用例发现，所以聚合类改动必须配一个
+    **小到能手算的 fixture**（例如 3 个人、2 个候选），并把期望值写死。
+
 ### 1.4 Type Safety
 *   **RULE:** Shared types MUST live in `src/types/`.
 *   **WHY:** Frontend and Backend share interfaces (e.g., `GridItem`).
