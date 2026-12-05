@@ -1248,8 +1248,12 @@ const stateSummary = computed(() => ({
       >
         <!-- 顶栏 -->
         <!-- 上下都留 8：弹框内其余五个区块都是 py-2（8 + 1px 分隔线 + 8 = 16-17 的块间距），
-             顶栏原来只有 pt-2，标题行与目标层胶囊之间就只剩 8px，是全弹框唯一一条半档的缝。 -->
-        <div class="shrink-0 bg-white px-2 py-2 flex items-center gap-2" data-block="picker-head">
+             顶栏原来只有 pt-2，标题行与目标层胶囊之间就只剩 8px，是全弹框唯一一条半档的缝。
+
+             还要有那条 1px 分隔线：弹框里每一条「白 → 白」的块缝都有 `border-gray-100`
+             （目标层 / 类型 tab / 搜索 / 常驻条 / 底栏），只有顶栏下面是裸的 —— 标题行
+             于是跟目标层漂在一起，缝也比别处矮 1px（16 vs 17，实测）。 -->
+        <div class="shrink-0 bg-white px-2 py-2 flex items-center gap-2 border-b border-gray-100" data-block="picker-head">
           <span class="text-sm font-black">加进榜里</span>
           <button class="ml-auto w-10 h-10 flex items-center justify-center text-gray-400 text-xl leading-none rounded hg-ctl hover:text-gray-600" aria-label="关闭" @click="closeDialog">×</button>
         </div>
