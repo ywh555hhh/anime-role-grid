@@ -1181,14 +1181,21 @@ const stateSummary = computed(() => ({
 
       <!-- ===== 轻提示（非阻塞） =====
            挂在按钮区上而不是视口上：`bottom-full + mb-2` 永远落在按钮区上方 8px，
-           按钮区因「导出设置」展开而长高时提示条自己跟着上移，不需要再维护一个魔数。 -->
+           按钮区因「导出设置」展开而长高时提示条自己跟着上移，不需要再维护一个魔数。
+
+           z 层：`z-40` —— 页面层的顶，**模态层之下**。提示条原来写的是 `z-[70]`，比挑错器弹框
+           （`z-50`）和导出结果浮层（`z-[60]`）都高，于是「重置」后 6 秒里打开挑错器，那条
+           「已重置 撤销」会浮在搜索结果网格上（实测 108×56 的浮层压住第二行卡片的名字区），
+           而且它的「撤销」按钮带 `pointer-events-auto` —— 手指本来要点卡片，命中的却是撤销，
+           在挑错器里静默地把上一个动作撤了（390×844 headless chrome 实测：该点 elementFromPoint
+           返回的是 BUTTON|撤销，把提示条临时隐藏后同一点是 IMG|卡片封面）。 -->
       <div
         v-if="toast"
         role="status"
         aria-live="polite"
         aria-atomic="true"
         data-role="toast"
-        class="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 z-[70] px-3 py-2 rounded-lg bg-gray-900/90 text-white text-xs shadow-lg pointer-events-none max-w-[86vw] flex items-center gap-2"
+        class="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 z-40 px-3 py-2 rounded-lg bg-gray-900/90 text-white text-xs shadow-lg pointer-events-none max-w-[86vw] flex items-center gap-2"
       >
         <span class="text-center">{{ toast }}</span>
         <button
