@@ -1334,11 +1334,18 @@ const stateSummary = computed(() => ({
         </div>
 
         <!-- 搜索 + 筛选入口（筛选条件收进面板，结果区不再被压掉一半） -->
+        <!--
+          搜索框的纵向内边距从 `py-2` 收到 `py-1`：`input-std` 不声明字号，浏览器默认 16px →
+          行高 24，加 8+8 内边距 + 2px 边框 = 42，比紧邻的筛选行（`min-h-10` = 40）高 2px ——
+          弹框里唯一一对同宽同行的控件对不齐。字号不动（改字号要么越过「不动字号阶梯」的边界，
+          要么与 `src/style.css` 里把表单控件顶回 16px 防 iOS 放大那条媒体查询打架）。
+          现在 4+24+4+2 = 34 已低于 `min-h-10`，高度由 `min-h-10` 的 40 决定，文字在 40 里居中。
+        -->
         <div class="shrink-0 bg-white px-2 py-2 flex flex-col gap-2 border-b border-gray-100 hg-shell" data-block="picker-search">
           <div class="flex gap-2">
             <input
               v-model="keyword"
-              class="input-std flex-1 py-2 min-h-10 focus:ring-2 focus:ring-primary/50"
+              class="input-std flex-1 py-1 min-h-10 focus:ring-2 focus:ring-primary/50"
               :placeholder="isSubject ? '搜作品名' : '搜角色名'"
               @keyup.enter="runSearch({ force: true })"
             />
