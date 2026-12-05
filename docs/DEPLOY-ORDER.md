@@ -81,7 +81,7 @@ curl -s "https://oshigrid.me/api/trending?period=24h" | head -c 400
 | --- | --- | --- | --- |
 | D1 `rows_read`（当日累计） | Cloudflare Dashboard → D1 → `anime-grid-db` → Metrics | 旧快照失效后每个模板**首次访问**都会重算一次；最坏 ≈ 一次全表扫描（线上约 82 万 `save_items` + 6.5 万 `saves`），约占免费额度 500 万行/天的 18%。多数存量模板因 `hash_version = 1` 在模板级就抑制，只跑一条走索引的 `COUNT`，实际更小 | 接近额度就让 Worker 手动 `POST /refresh` 把 top 400 模板先算好（`STATS_MAX_TEMPLATES`），或临时把 `CACHE_TTL_SECONDS` 调大（另开 PR，别现场改） |
 | `statistics_cache` 里 `v = 3` 的行数 | 上面 1.3 的 SQL | 部署后单调下降；Worker 跑完一轮应为 0 | 还有大量 v3 → 说明有旧读端节点或旧 Worker 还在写，先排查部署是否真的生效 |
-| 热榜响应是否空 | `curl /api/trending?period=24h` | 非空数组（允许只有一条 `其他`） | 空 → 新键没写（Worker 没跑），先触发 `/refresh` 再回滚读端 |
+| 热榜响应是否空 | `curl /api/trending?period=24h` | 非空数组（允许只有一条 `其他`）。**注意**：热榜贡献者现在只算 `hash_version = 2`，而线上现有 65,370 行全是 v1 → 上线后热榜会**长期偏空**（直到新版本票攒够），这是与统计一致的取舍，不是故障 | 若连 `其他` 都没有且 `X-Trending-Snapshot-Age` 很大 → 检查 Worker 是否跑过；若已是新键但仍空，属正常，别急着回滚 |
 | 5xx | Pages / Worker 日志 | 不应出现新增 5xx | 见第 4 节回滚 |
 
 ---

@@ -202,6 +202,10 @@ export function buildTemplateStatsSql(topPerSlot: number = STATS_TOP_PER_SLOT): 
         WHERE s.template_id = ?
           AND ${STATS_HASH_VERSION_PREDICATE}
           AND i.bangumi_id IS NOT NULL AND i.bangumi_id > 0
+          -- schema 允许 user_hash 为 NULL（早期行），GROUP BY 会为它留一组，
+          -- 而 COUNT(*) 会把这一组算成一票 —— 那等于给候选凭空加一个贡献者。
+          -- 旧的 COUNT(DISTINCT user_hash) 天然忽略 NULL，这里必须显式排除。
+          AND s.user_hash IS NOT NULL
         GROUP BY i.slot_label, i.item_category, i.bangumi_id, s.user_hash
     ),
     agg AS (
@@ -316,6 +320,10 @@ export function encodeStatsSnapshot(
  *
  * 残余风险：`Date.now()` 在 Pages 与 Worker 之间可能有毫秒级偏差；这只会让极小
  * 概率的「几乎同时」的两次计算顺序不分，不会退回「旧的一定能盖新的」。
+ *
+ * 坏行处理：`json_extract` 遇到非法 JSON 会直接抛 `malformed JSON`（COALESCE 接不住），
+ * 那样「读端发现坏行 → 重算 → 覆盖」的自愈路径会 503。所以先用 `json_valid` 判一次，
+ * 坏行按 0 处理（任何新写入都能覆盖它）。
  */
 export const STATS_SNAPSHOT_UPSERT_SQL = `
 INSERT INTO statistics_cache (template_id, period, data, updated_at)
@@ -323,8 +331,14 @@ VALUES (?, ?, ?, ?)
 ON CONFLICT(template_id, period) DO UPDATE SET
     data = excluded.data,
     updated_at = excluded.updated_at
-WHERE CAST(COALESCE(json_extract(statistics_cache.data, '$.computedAt'), 0) AS INTEGER)
-   <= CAST(COALESCE(json_extract(excluded.data, '$.computedAt'), 0) AS INTEGER)
+WHERE CAST(
+        CASE WHEN json_valid(statistics_cache.data)
+             THEN COALESCE(json_extract(statistics_cache.data, '$.computedAt'), 0)
+             ELSE 0 END AS INTEGER)
+   <= CAST(
+        CASE WHEN json_valid(excluded.data)
+             THEN COALESCE(json_extract(excluded.data, '$.computedAt'), 0)
+             ELSE 0 END AS INTEGER)
 `;
 
 /**

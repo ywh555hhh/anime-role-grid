@@ -70,6 +70,8 @@ describe('上线顺序文档', () => {
         expect(doc).toContain('34.2%') // rows_read 上界（含临时表）
         // 单模板物化峰值：必须有实测数，不能只写「应该安全」
         expect(doc).toContain('235,777')
+        // 热榜只看当前哈希版本 → 上线后长期偏空，必须写进文档免得被当故障回滚
+        expect(doc).toContain('hash_version = 2')
         expect(doc).toContain('per_cand_user')
     })
 

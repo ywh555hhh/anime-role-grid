@@ -6,10 +6,10 @@
   "scripts": {
     "dev": "vite",
     "dev:full": "wrangler pages dev -- npm run dev",
-    "build": "vue-tsc -b && vite build",
+    "build": "vue-tsc -b && tsc -p workers/snapshot-refresh --noEmit && vite build",
     "preview": "vite preview",
     "test": "vitest",
-    "typecheck": "vue-tsc -b",
+    "typecheck": "vue-tsc -b && tsc -p workers/snapshot-refresh --noEmit",
     "check": "node scripts/check-schema-parity.mjs",
     "lint": "oxlint src functions shared workers scripts tests vite.config.ts vitest.config.ts uno.config.ts"
   },

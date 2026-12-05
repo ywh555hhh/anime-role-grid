@@ -134,6 +134,14 @@ WITH per_cand_user AS MATERIALIZED (
     FROM save_items si
     JOIN saves s ON si.save_id = s.id
     WHERE si.item_category = 'character'
+      -- 与 /api/stats 同口径：只算当前哈希版本（新旧前缀的同一 IP 会是两个不同的
+      -- user_hash，混算等于把一个人算成两个贡献者）。
+      AND ${STATS_HASH_VERSION_PREDICATE}
+      -- schema 允许早期行的 user_hash 为 NULL；SUM(in24h) 会把这类行算成 1 票。
+      AND s.user_hash IS NOT NULL
+      -- 没有 Bangumi id 的条目既不能上榜，也不能进 其他 桶的合计：
+      -- 否则 hidden_votes 会多算，而 hidden_users 又 join 不上它（口径撕裂）。
+      AND si.bangumi_id IS NOT NULL AND si.bangumi_id > 0
     GROUP BY si.bangumi_id, s.user_hash
 ),
 agg AS (
@@ -209,6 +217,8 @@ interface TrendingItem {
     id: number | null;
     image: string | null;
     count: number;
+    /** 显式标记：只有 `其他` 合并桶为 true（前端不靠名字或 id 判断） */
+    other?: true;
 }
 
 async function refreshTrending(db: D1Database): Promise<{ aggRows: number; written: number }> {
