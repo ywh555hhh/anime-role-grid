@@ -70,11 +70,11 @@ interface DbOptions {
     exists?: boolean
     /** 量算聚合返回的行 */
     rows?: Array<{
-        slot_label: string
-        character_name: string
-        bangumi_id: number | null
-        img_url: string | null
-        vote_count: number
+        slot: string
+        cname: string
+        bid: number | null
+        img: string | null
+        votes: number
     }>
     /**
      * 该模板的独立贡献者数（发布门槛）。默认 5 ≥ 阈值，保证旧用例拿到正常榜单；
@@ -115,8 +115,7 @@ function makeEnv(options: DbOptions = {}): { env: { DB: unknown }; calls: DbCall
                                     results: filterIds
                                         ? rows.filter(
                                               (row) =>
-                                                  typeof row.bangumi_id === 'number' &&
-                                                  row.bangumi_id > 0,
+                                                  typeof row.bid === 'number' && row.bid > 0,
                                           )
                                         : rows,
                                 }
@@ -163,11 +162,11 @@ describe('/api/stats/<templateId> period 与 templateId 校验', () => {
     it('任意 period 都归一到 all：共享缓存键，重复请求 HIT 且不再碰 D1', async () => {
         const rows = [
             {
-                slot_label: 'slot0',
-                character_name: 'char1',
-                bangumi_id: 1,
-                img_url: null,
-                vote_count: 3,
+                slot: 'slot0',
+                cname: 'char1',
+                bid: 1,
+                img: null,
+                votes: 3,
             },
         ]
         const { env, calls } = makeEnv({ exists: true, rows })
@@ -248,18 +247,18 @@ describe('/api/stats/<templateId> period 与 templateId 校验', () => {
             exists: true,
             rows: [
                 {
-                    slot_label: '本命',
-                    character_name: '真实角色',
-                    bangumi_id: 42,
-                    img_url: null,
-                    vote_count: 2,
+                    slot: '本命',
+                    cname: '真实角色',
+                    bid: 42,
+                    img: null,
+                    votes: 3,
                 },
                 {
-                    slot_label: '本命',
-                    character_name: '我来刷榜',
-                    bangumi_id: null,
-                    img_url: null,
-                    vote_count: 1,
+                    slot: '本命',
+                    cname: '我来刷榜',
+                    bid: null,
+                    img: null,
+                    votes: 1,
                 },
             ],
         })

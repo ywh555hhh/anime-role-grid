@@ -74,9 +74,11 @@ export interface GridItem {
 }
 // 统计数据类型
 export interface StatsCandidate {
-    id: string | number;
+    /** Bangumi 实体 id；候选级抑制的 `其他` 合并桶没有 id（null） */
+    id: string | number | null;
     name: string;
-    image: string;
+    /** 封面图；`其他` 合并桶没有图片（null） */
+    image: string | null;
     count: number;
 }
 

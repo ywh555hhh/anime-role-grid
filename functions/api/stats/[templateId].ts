@@ -2,6 +2,7 @@ import {
     STATS_CONTRIBUTOR_PREDICATE,
     STATS_HASH_VERSION_PREDICATE,
     STATS_SNAPSHOT_VERSION,
+    buildTemplateStatsSql,
     decodeStatsSnapshot,
     encodeStatsSnapshot,
     isSuppressedStats,
@@ -294,12 +295,18 @@ async function templateExists(env: Env, templateId: string): Promise<boolean> {
     return row !== null && row !== undefined
 }
 
+/**
+ * 聚合 SQL 的行（列名见 shared/stats-publish.ts 的 `buildTemplateStatsSql`）。
+ *
+ * 行已经是「可发布」的最终集合：票数不足 k 的候选已被 SQL 合并成 `其他` 行，
+ * 这里只做分组，不再有任何抑制判断（避免读端和快照 Worker 各有一套口径）。
+ */
 interface StatsRow {
-    slot_label: string
-    character_name: string
-    bangumi_id: number | null
-    img_url: string | null
-    vote_count: number
+    slot: string
+    cname: string
+    bid: number | null
+    img: string | null
+    votes: number
 }
 
 interface StatsCandidate {
@@ -328,6 +335,9 @@ type StatsBySlot = Record<string, StatsCandidate[]>
  *
  * 走 idx_saves_template，读取量只与该模板的 saves 数有关。
  * 读快照的请求不会走到这里：只有 ROW miss / 旧格式 / 重算时才查。
+ *
+ * 这是**模板级**门槛。通过之后逐个候选还要再数一次（候选级门槛）：票数不足
+ * k 的候选不发布名字，只并入该格子的 `其他` 桶，见 buildTemplateStatsSql。
  */
 async function countContributors(env: Env, templateId: string): Promise<number> {
     const row = await env.DB.prepare(
@@ -375,49 +385,29 @@ async function updateStats(env: Env, templateId: string): Promise<StatsPublicati
 
     // Only 'total' (all) is supported now per user request
     // No time filter needed for 'all'
+    //
+    // 聚合 + 候选级抑制都在这一条 SQL 里（与快照 Worker 共用，见
+    // shared/stats-publish.ts 的 buildTemplateStatsSql）：
+    //   票数不足 k 的候选已经被合并成该格子的一个 `其他` 行，且排在最后。
+    const { results } = await env.DB.prepare(buildTemplateStatsSql())
+        .bind(templateId)
+        .all<StatsRow>()
 
-    const sql = `
-    SELECT 
-        i.slot_label, 
-        i.character_name, 
-        i.bangumi_id, 
-        i.img_url,
-        COUNT(DISTINCT s.user_hash) as vote_count
-    FROM save_items i
-    JOIN saves s ON i.save_id = s.id
-    WHERE s.template_id = ?
-      -- 只算当前哈希版本：旧版本行可能是同一个人（见 countContributors）。
-      AND ${STATS_HASH_VERSION_PREDICATE}
-      -- 只有能对应到 Bangumi 实体的条目才进公开榜单：
-      -- 匿名写入时 character_name 来自客户端，没有 id 的纯文本条目
-      -- 在旧逻辑里会直接成为一个候选，可以凭空刷榜。
-      AND i.bangumi_id IS NOT NULL AND i.bangumi_id > 0
-    GROUP BY i.slot_label, i.character_name
-    HAVING vote_count > 0
-    ORDER BY i.slot_label, vote_count DESC
-  `
-
-    const { results } = await env.DB.prepare(sql).bind(templateId).all<StatsRow>()
-
-    // Process results in JS to group by slot
+    // 只按格子分组，不再做任何抑制判断
     const statsBySlot: StatsBySlot = {}
 
     for (const row of results) {
-        const label = row.slot_label
+        const label = row.slot
         if (!statsBySlot[label]) statsBySlot[label] = []
-
-        // Limit to Top 50 per slot
-        if (statsBySlot[label].length < 50) {
-            statsBySlot[label].push({
-                name: row.character_name,
-                id: row.bangumi_id,
-                image: row.img_url,
-                count: row.vote_count
-            })
-        }
+        statsBySlot[label].push({
+            name: row.cname,
+            id: row.bid,
+            image: row.img,
+            count: row.votes,
+        })
     }
 
-    // Write back to cache (v2 快照；读端只认带版本号的格式)
+    // Write back to cache (带版本号的快照；读端只认当前版本的格式)
     await writeStatsSnapshot(env, templateId, statsBySlot)
 
     return statsBySlot

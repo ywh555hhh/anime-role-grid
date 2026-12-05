@@ -8,10 +8,28 @@
  *   读取端（Pages Function）和写入端（快照 Worker）必须用同一个阈值与同一种
  *   标记，否则快照里照样存着可反推的精确票数、再从 ROW 路径端出去。
  *
- * 抑制的粒度：整个模板。贡献者少于 `STATS_MIN_CONTRIBUTORS` 时不发布任何格子
- * 的票数，只返回 `{ suppressed: true, minContributors }`。单个格子的小分母
- * （例如某格只有 1 票）在模板整体达到阈值时不会单独暴露「谁投的」，
- * 因为响应里没有参与者身份，只有聚合票数。
+ * 抑制分两层：
+ *
+ *   1. **模板级**：独立贡献者少于 `STATS_MIN_CONTRIBUTORS` 时不发布任何格子
+ *      的票数，只返回 `{ suppressed: true, minContributors }`。
+ *   2. **候选级**（B 方案，见 backlog P1「伪造 bangumi_id 填满抑制门槛」）：
+ *      模板通过门槛后，逐个候选数它的独立贡献者；不足 k 的候选不出现名字、
+ *      不出现自己的票数，全部并入该格子的一个 `其他` 桶。
+ *
+ * 为什么模板级不够：`bangumi_id` / `character_name` 全部来自客户端，不做真实性
+ * 校验。知道目标投了哪个模板的人用 2 个 IP 各提交一份带假 id 的存档就能把
+ * 3 人门槛填满 → 模板被发布 → 用「总数 − 自己的假票」反推出目标的真实选择。
+ * 按候选抑制后，假票指向的候选同样只有 1~2 个独立贡献者，一样进不了榜。
+ *
+ * `其他` 桶的口径（刻意保守）：
+ *   - 只报「并入的票数合计」，不报有几个候选（否则等于把「这张卡只有 1 个人投」
+ *     换个说法讲出来）；
+ *   - 合计 < k 时不出现，该格子只剩合规候选；
+ *   - 排序仍按票数降序，`其他` 固定排在最后。
+ *
+ * 两层判断共用同一个 k（`STATS_MIN_CONTRIBUTORS`），读取端与快照 Worker 共用
+ * 同一条聚合 SQL（`buildTemplateStatsSql`），不给自己留「一边按候选抑制、
+ * 一边按模板发布」的机会。
  *
  * 快照格式带版本号：升级前写进 `statistics_cache.data` 的是裸的
  * `{ slot: candidates }`，里面可能已经有单参与者模板的精确票数。
@@ -43,6 +61,17 @@ export const STATS_CONTRIBUTOR_PREDICATE = `EXISTS (
 export const STATS_MIN_CONTRIBUTORS = 3;
 
 /**
+ * 候选级抑制的合并桶标签。
+ *
+ * 取一个不会被候选名占用的词（角色名不会是「其他」）；桶里没有 `bangumi_id`、
+ * 没有图片，只有票数合计，见文件头的口径说明。
+ */
+export const STATS_OTHER_BUCKET_LABEL = '其他';
+
+/** 每个格子最多发布的候选数（`其他` 桶不计入这个上限） */
+export const STATS_TOP_PER_SLOT = 50;
+
+/**
  * IP 哈希的版本号，落库到 `saves.hash_version`。
  *
  * 为什么需要版本：8389b8b 把摘要输入从 `ip + salt` 改成
@@ -64,8 +93,13 @@ export const STATS_HASH_VERSION_PREDICATE = `s.hash_version = ${SAVE_HASH_VERSIO
  *
  * 3：贡献者/票数只算 `hash_version = SAVE_HASH_VERSION`。旧快照可能把跨版本的
  * 同一人算了两次，必须让它们全部失效重算，而不是按 26 小时 TTL 继续服务。
+ *
+ * 4：候选级抑制。v3 快照是「只按模板抑制」算出来的，里面可能存着 1~2 票的
+ * 候选（正是本轮要堵的泄露路径），所以整版失效重算，而不是等 26 小时 TTL。
+ * 快照里的 `其他` 桶是普通候选行（`name` = `STATS_OTHER_BUCKET_LABEL`，`id`/`image`
+ * 为 null），v4 结构不需要扩容。
  */
-export const STATS_SNAPSHOT_VERSION = 3;
+export const STATS_SNAPSHOT_VERSION = 4;
 
 /** 单个候选的公开字段（与前端 StatsCandidate 对齐，但服务端不依赖前端类型） */
 export interface PublishedCandidate {
@@ -95,6 +129,75 @@ export type StatsPublication = StatsSlots | SuppressedStats;
  */
 export function shouldSuppressStats(contributors: number): boolean {
     return !(contributors >= STATS_MIN_CONTRIBUTORS);
+}
+
+/**
+ * 单个候选是否可以带着名字和票数发布（候选级 k-匿名）。
+ *
+ * 与 `shouldSuppressStats` 同样 fail closed：NaN / undefined 一律当作「不可发布」。
+ */
+export function isCandidatePublishable(votes: number): boolean {
+    return votes >= STATS_MIN_CONTRIBUTORS;
+}
+
+/**
+ * 投票统计的聚合 SQL（读取端 `functions/api/stats` 与快照 Worker 共用）。
+ *
+ * 为什么放在 shared 里而不是各写一份：候选级抑制必须两边同口径，否则快照里
+ * 会存下读取端认为该抑制的精确票数（再经 ROW 路径端出去），或者反过来把
+ * 快照 Worker 已经抑制的候选在按需重算时又公开发布。共用同一条 SQL 是最省事
+ * 的「不可能不同口径」。
+ *
+ * 口径（见文件头）：
+ *   - 只算当前哈希版本、只算 `bangumi_id > 0` 的条目（与模板级门槛的谓词一致）；
+ *   - 每个候选的票数 = `COUNT(DISTINCT s.user_hash)`；
+ *   - 票数 >= k 的候选按票数降序取前 `topPerSlot` 个；
+ *   - 票数 < k 的候选不出现，按格子把票数合计成一个 `其他` 行；该行只在
+ *     合计 >= k 时出现，且排在所在格子的最后（外层的 `ORDER BY is_other`）。
+ *
+ * 调用方只需 `.bind(templateId)`；`topPerSlot` 与 k 都在构造时以字面量写入
+ * （两者都是本文件的常量，不是外部输入）。
+ */
+export function buildTemplateStatsSql(topPerSlot: number = STATS_TOP_PER_SLOT): string {
+    return `
+    WITH agg AS (
+        SELECT i.slot_label     AS slot,
+               i.character_name AS cname,
+               MAX(i.bangumi_id) AS bid,
+               MAX(i.img_url)    AS img,
+               COUNT(DISTINCT s.user_hash) AS votes
+        FROM saves s
+        JOIN save_items i ON i.save_id = s.id
+        WHERE s.template_id = ?
+          AND ${STATS_HASH_VERSION_PREDICATE}
+          AND i.bangumi_id IS NOT NULL AND i.bangumi_id > 0
+        GROUP BY i.slot_label, i.character_name
+    ),
+    published AS (
+        SELECT slot, cname, bid, img, votes
+        FROM agg
+        WHERE votes >= ${STATS_MIN_CONTRIBUTORS}
+    ),
+    ranked AS (
+        SELECT slot, cname, bid, img, votes,
+               ROW_NUMBER() OVER (PARTITION BY slot ORDER BY votes DESC, cname ASC) AS rn
+        FROM published
+    ),
+    merged AS (
+        SELECT slot, SUM(votes) AS votes
+        FROM agg
+        WHERE votes < ${STATS_MIN_CONTRIBUTORS}
+        GROUP BY slot
+    )
+    SELECT slot, cname, bid, img, votes, 0 AS is_other, rn AS ord
+    FROM ranked
+    WHERE rn <= ${topPerSlot}
+    UNION ALL
+    SELECT slot, '${STATS_OTHER_BUCKET_LABEL}' AS cname, NULL AS bid, NULL AS img, votes,
+           1 AS is_other, 0 AS ord
+    FROM merged
+    WHERE votes >= ${STATS_MIN_CONTRIBUTORS}
+    ORDER BY is_other ASC, slot ASC, ord ASC`;
 }
 
 /** 构造抑制响应（阈值来自常量，不信任调用方传值） */

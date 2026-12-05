@@ -26,6 +26,8 @@
  *    每个 item 只会被它所属的模板读到一次，所以「算全部模板」的总读取量
  *    约等于一次全表扫描 —— 因此不必只挑热门模板。
  *    贡献者少于 3 的模板不跑聚合，直接写抑制快照（见 shared/stats-publish.ts）。
+ *    通过模板门槛之后还按候选再数一次独立贡献者：不足 3 票的候选并入该格子的
+ *    `其他` 桶，聚合 SQL 与读取端共用同一条（`buildTemplateStatsSql`）。
  * 4. **非实时可接受**：站点每天只新增约 188 条 item，12 小时刷新一次无感知。
  *
  * ## 部署
@@ -38,6 +40,7 @@
 import {
     STATS_CONTRIBUTOR_PREDICATE,
     STATS_HASH_VERSION_PREDICATE,
+    buildTemplateStatsSql,
     encodeStatsSnapshot,
     shouldSuppressStats,
     suppressedStats,
@@ -75,9 +78,6 @@ const TRENDING_PERIODS = ['24h', 'week', 'all'] as const;
 
 /** 热榜每个周期取前多少名（与旧实现一致） */
 const TRENDING_LIMIT = 63;
-
-/** 投票统计每个格子保留的候选数量（与旧实现一致） */
-const STATS_TOP_PER_SLOT = 50;
 
 /** 单次刷新最多处理多少个模板（按 saves 数降序） */
 const STATS_MAX_TEMPLATES = 400;
@@ -217,41 +217,7 @@ async function refreshTrendingTemplates(db: D1Database): Promise<{ written: numb
 // 投票统计快照
 // =============================================================================
 
-/**
- * 单个模板的投票统计。
- *
- * 用窗口函数在 SQL 里就截到「每个格子前 50」，避免把该模板的全部
- * (slot, character) 组合都传回来。
- * 注意：不能对 `COUNT(DISTINCT ...)` 直接用窗口函数（SQLite 不支持），
- * 所以先聚合出 votes，再对聚合结果做 ROW_NUMBER。
- */
-const TEMPLATE_STATS_SQL = `
-WITH agg AS (
-    SELECT i.slot_label      AS slot,
-           i.character_name  AS cname,
-           i.bangumi_id      AS bid,
-           MAX(i.img_url)    AS img,
-           COUNT(DISTINCT s.user_hash) AS votes
-    FROM saves s
-    JOIN save_items i ON i.save_id = s.id
-    WHERE s.template_id = ?
-      -- 只算当前哈希版本：换过摘要前缀后，同一 IP 在旧/新版本是两个 user_hash。
-      AND ${STATS_HASH_VERSION_PREDICATE}
-      -- 与 functions/api/stats 保持同一条发布规则：
-      -- 没有 Bangumi id 的客户端纯文本条目不上榜（否则可凭空造候选刷榜）。
-      AND i.bangumi_id IS NOT NULL AND i.bangumi_id > 0
-    GROUP BY i.slot_label, i.character_name
-),
-ranked AS (
-    SELECT slot, cname, bid, img, votes,
-           ROW_NUMBER() OVER (PARTITION BY slot ORDER BY votes DESC) AS rn
-    FROM agg
-)
-SELECT slot, cname, bid, img, votes
-FROM ranked
-WHERE rn <= ?
-`;
-
+/** 单条聚合 SQL 返回的行（列名见 shared/stats-publish.ts 的 `buildTemplateStatsSql`） */
 interface StatsRow {
     slot: string;
     cname: string;
@@ -265,10 +231,21 @@ type StatsBySlot = Record<
     Array<{ name: string; id: number | null; image: string | null; count: number }>
 >;
 
+/**
+ * 单个模板的投票统计。
+ *
+ * 聚合 SQL 在 shared/stats-publish.ts（`buildTemplateStatsSql`），与读取端
+ * `functions/api/stats` 共**同一条**：模板级门槛之外的候选级抑制（票数不足 k
+ * 的候选并入该格子的 `其他` 桶）也全在 SQL 里，两边不会出现「一边按候选抑制、
+ * 一边因为 ROW 命中把精确票数端出去」。
+ *
+ * SQL 已在里面按格子截到前 STATS_TOP_PER_SLOT，不把该模板的全部
+ * (slot, character) 组合传回来；`其他` 桶不计入这个上限。
+ */
 async function computeTemplateStats(db: D1Database, templateId: string): Promise<StatsBySlot> {
     const { results } = await db
-        .prepare(TEMPLATE_STATS_SQL)
-        .bind(templateId, STATS_TOP_PER_SLOT)
+        .prepare(buildTemplateStatsSql())
+        .bind(templateId)
         .all<StatsRow>();
 
     const bySlot: StatsBySlot = {};

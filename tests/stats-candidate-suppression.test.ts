@@ -1,0 +1,392 @@
+// @vitest-environment node
+/**
+ * 统计的**候选级**抑制（B 方案）
+ *
+ * 背景（backlog P1「伪造 bangumi_id 就能填满抑制门槛」2026-12-05 拍板走 B）：
+ * 模板级门槛（k=3 独立贡献者）只保证「整张表至少有 3 个人投」，不保证「每个
+ * 候选至少有 3 个人投」。`bangumi_id` / `character_name` 全来自客户端，知道目标
+ * 投了哪个模板的人用 2 个 IP 各提交一份带假 id 的存档就能把门槛填满 → 模板发布
+ * → 用「总数 − 自己的假票」反推出目标的确切选择。
+ *
+ * 修法：模板通过门槛后，逐个候选数它的独立贡献者；不足 k 的候选不出现名字、
+ * 不出现自己的票数，按格子合并成一个 `其他` 桶（只在合计 >= k 时出现，排最后）。
+ *
+ * 这个文件用**真实 SQLite**（node:sqlite，内存库）跑两边的真实 SQL：
+ *   - 读取端 `functions/api/stats/<id>`
+ *   - 写入端 `workers/snapshot-refresh` 的 /refresh
+ * 而不是断言 SQL 文本：读端与快照 Worker 用同一条 SQL
+ * （`shared/stats-publish.ts` 的 `buildTemplateStatsSql`），这里逐条比对两边
+ * 的发布结果，防止「一边按候选抑制、一边按模板发布」。
+ *
+ * 反向守卫：把 `STATS_MIN_CONTRIBUTORS` 改回 1，第一条用例（2+1 两个候选 →
+ * 都不许出现名字、只许出现 `其他` 合计）立刻变红，因为两个候选都会带着自己的
+ * 名字和票数被发布，响应里不再有 `其他`。
+ */
+import { DatabaseSync } from 'node:sqlite'
+import { beforeEach, describe, expect, it } from 'vitest'
+import { onRequestGet as statsHandler } from '../functions/api/stats/[templateId]'
+import {
+    SAVE_HASH_VERSION,
+    STATS_MIN_CONTRIBUTORS,
+    STATS_OTHER_BUCKET_LABEL,
+    decodeStatsSnapshot,
+    type StatsPublication,
+} from '../shared/stats-publish'
+import worker from '../workers/snapshot-refresh/src/index'
+
+const TEMPLATE = 'sixxy' // 5 位字母数字，符合 templateId 格式
+
+// ---------------------------------------------------------------- 边缘缓存桩
+
+interface StoredEntry {
+    body: string
+    status: number
+    headers: Record<string, string>
+}
+
+const cacheStore = new Map<string, StoredEntry>()
+
+;(globalThis as unknown as { caches: unknown }).caches = {
+    default: {
+        async match(req: Request): Promise<Response | undefined> {
+            const hit = cacheStore.get(req.url)
+            if (!hit) return undefined
+            return new Response(hit.body, { status: hit.status, headers: hit.headers })
+        },
+        async put(req: Request, res: Response): Promise<void> {
+            cacheStore.set(req.url, {
+                body: await res.text(),
+                status: res.status,
+                headers: Object.fromEntries(res.headers),
+            })
+        },
+    },
+}
+
+// ---------------------------------------------------------------- 真实 SQLite + D1 适配
+
+const SCHEMA = `
+CREATE TABLE saves (
+    id TEXT PRIMARY KEY,
+    template_id TEXT NOT NULL,
+    user_hash TEXT NOT NULL,
+    custom_title TEXT,
+    device_type TEXT,
+    referer TEXT,
+    idempotency_key TEXT,
+    hash_version INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE save_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    save_id TEXT NOT NULL,
+    slot_index INTEGER,
+    slot_label TEXT,
+    character_name TEXT,
+    img_url TEXT,
+    bangumi_id INTEGER,
+    item_category TEXT,
+    subject_type TEXT
+);
+CREATE TABLE custom_templates (id TEXT PRIMARY KEY, type TEXT, title TEXT, config TEXT, created_at INTEGER);
+CREATE TABLE statistics_cache (
+    template_id TEXT NOT NULL,
+    period TEXT NOT NULL,
+    data TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (template_id, period)
+);
+CREATE TABLE snapshot_cache (key TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at INTEGER NOT NULL);
+`
+
+/** 只实现这些端点用到的 D1 接口：prepare/bind/first/all/run/batch */
+function makeD1() {
+    const sqlite = new DatabaseSync(':memory:')
+    sqlite.exec(SCHEMA)
+
+    const db = {
+        prepare(sql: string) {
+            let binds: unknown[] = []
+            return {
+                bind(...values: unknown[]) {
+                    binds = values
+                    return this
+                },
+                async first() {
+                    return sqlite.prepare(sql).get(...(binds as never[])) ?? null
+                },
+                async all() {
+                    return { results: sqlite.prepare(sql).all(...(binds as never[])) }
+                },
+                async run() {
+                    sqlite.prepare(sql).run(...(binds as never[]))
+                    return { success: true }
+                },
+            }
+        },
+        async batch(statements: Array<{ run: () => Promise<unknown> }>) {
+            for (const statement of statements) await statement.run()
+        },
+    }
+
+    return { sqlite, db }
+}
+
+interface SeedItem {
+    /** 候选 id（Bangumi 实体） */
+    bangumiId: number
+    name: string
+    /** 格子标签，默认「本命」 */
+    slot?: string
+}
+
+interface SeedSave {
+    user: string
+    items: SeedItem[]
+    /** 哈希版本；默认当前版本，传 1 模拟 0008 之前的历史行 */
+    hashVersion?: number
+}
+
+/** 一个 user 一行 saves；同一 user 出现多次 = 重复提交（幂等/多设备） */
+function seed(sqlite: DatabaseSync, saves: SeedSave[]): void {
+    const now = Math.floor(Date.now() / 1000)
+    for (const save of saves) {
+        const saveId = crypto.randomUUID()
+        sqlite
+            .prepare(
+                'INSERT INTO saves (id, template_id, user_hash, hash_version, created_at) VALUES (?, ?, ?, ?, ?)',
+            )
+            .run(saveId, TEMPLATE, save.user, save.hashVersion ?? SAVE_HASH_VERSION, now)
+        save.items.forEach((item, index) => {
+            sqlite
+                .prepare(
+                    `INSERT INTO save_items (save_id, slot_index, slot_label, character_name, img_url, bangumi_id, item_category)
+                     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+                )
+                .run(
+                    saveId,
+                    index,
+                    item.slot ?? '本命',
+                    item.name,
+                    null,
+                    item.bangumiId,
+                    'character',
+                )
+        })
+    }
+}
+
+const A = { bangumiId: 42, name: '角色 A' }
+const B = { bangumiId: 7, name: '角色 B' }
+const C = { bangumiId: 8, name: '角色 C' }
+
+const other = (count: number) => ({
+    name: STATS_OTHER_BUCKET_LABEL,
+    id: null,
+    image: null,
+    count,
+})
+
+/** 3 个独立贡献者分布在 2 个候选：A 拿 2、B 拿 1（模板门槛刚好满足） */
+const TWO_ONE: SeedSave[] = [
+    { user: 'voter-1', items: [A] },
+    { user: 'voter-2', items: [A] },
+    { user: 'voter-3', items: [B] },
+]
+
+/** 4 个贡献者：A 拿 3、B 拿 1（B 的合计 1 < k，不出现 `其他`） */
+const THREE_ONE: SeedSave[] = [
+    { user: 'voter-1', items: [A] },
+    { user: 'voter-2', items: [A] },
+    { user: 'voter-3', items: [A] },
+    { user: 'voter-4', items: [B] },
+]
+
+/** 3 个贡献者投同一个候选（不能过度抑制） */
+const THREE_SAME: SeedSave[] = [
+    { user: 'voter-1', items: [A] },
+    { user: 'voter-2', items: [A] },
+    { user: 'voter-3', items: [A] },
+]
+
+/** 同一个人重复提交（幂等/多设备）不能把候选的贡献者数刷上去 */
+const DUPLICATE_SUBMIT: SeedSave[] = [
+    { user: 'dup-voter', items: [A] },
+    { user: 'dup-voter', items: [A] },
+    { user: 'voter-2', items: [A] },
+    { user: 'voter-3', items: [A] },
+]
+
+/**
+ * 一个格子同时有「可发布的候选」和「合并桶」：
+ * 「本命」A=3（发布），B=2、C=1（合计 3 >= k → `其他`: 3，且排在 A 后面）。
+ */
+const PUBLISHED_PLUS_OTHER: SeedSave[] = [
+    { user: 'a1', items: [A] },
+    { user: 'a2', items: [A] },
+    { user: 'a3', items: [A] },
+    { user: 'b1', items: [B] },
+    { user: 'b2', items: [B] },
+    { user: 'c1', items: [C] },
+]
+
+// ---------------------------------------------------------------- 两条路径
+
+async function callStatsApi(db: unknown): Promise<{
+    status: number
+    json: unknown
+    source: string | null
+}> {
+    const res = await statsHandler({
+        request: new Request(`https://oshigrid.me/api/stats/${TEMPLATE}?period=all`),
+        env: { DB: db },
+        params: { templateId: TEMPLATE },
+        waitUntil: () => undefined,
+    } as never)
+    return {
+        status: res.status,
+        json: await res.json(),
+        source: res.headers.get('X-Stats-Source'),
+    }
+}
+
+async function runSnapshotWorker(sqlite: DatabaseSync, db: unknown): Promise<unknown> {
+    const res = await worker.fetch(
+        new Request('https://snapshot.internal/refresh', {
+            method: 'POST',
+            headers: { authorization: 'Bearer test-token' },
+        }),
+        { DB: db, REFRESH_TOKEN: 'test-token' } as never,
+        {} as never,
+    )
+    const outcome = (await res.json()) as { failures: unknown[] }
+    if (outcome.failures.length > 0) {
+        throw new Error(`snapshot worker had failures: ${JSON.stringify(outcome.failures)}`)
+    }
+    const row = sqlite
+        .prepare('SELECT data FROM statistics_cache WHERE template_id = ? AND period = ?')
+        .get(TEMPLATE, 'all') as { data: string } | undefined
+    return decodeStatsSnapshot(JSON.parse(String(row?.data))) as StatsPublication
+}
+
+/** 同一份 fixture 在两条路径上必须得到同样的发布结果 */
+async function bothPaths(saves: SeedSave[]): Promise<{
+    api: unknown
+    snapshot: unknown
+    source: string | null
+    sqlite: DatabaseSync
+    db: unknown
+}> {
+    const { sqlite, db } = makeD1()
+    seed(sqlite, saves)
+    const { json, source } = await callStatsApi(db)
+
+    // 清掉读取端可能写下的快照，确保快照 Worker 从零重算
+    sqlite.prepare('DELETE FROM statistics_cache').run()
+    const snapshot = await runSnapshotWorker(sqlite, db)
+
+    return { api: json, snapshot, source, sqlite, db }
+}
+
+beforeEach(() => {
+    cacheStore.clear()
+})
+
+// ---------------------------------------------------------------- 用例
+
+describe('候选级抑制：不足 k 的候选并入 `其他`', () => {
+    it('3 个贡献者分布在 2 个候选（2+1）→ 两个候选都不出现名字，`其他` 合计 3', async () => {
+        const { api, snapshot } = await bothPaths(TWO_ONE)
+
+        // 期望：该格子只剩一个合并桶，合计刚好等于 k=3
+        const expected = { 本命: [other(STATS_MIN_CONTRIBUTORS)] }
+        expect(api).toEqual(expected)
+        expect(snapshot).toEqual(expected)
+
+        // 两个候选的名字与各自票数一个字都不能出现
+        expect(JSON.stringify(api)).not.toContain('角色 A')
+        expect(JSON.stringify(api)).not.toContain('角色 B')
+        // 也不能透出「合并了几个候选」
+        expect((api as Record<string, unknown[]>).本命).toHaveLength(1)
+    })
+
+    it('3 个贡献者投同一候选 → 正常以名字 + 票数 3 发布（不是过度抑制）', async () => {
+        const { api, snapshot } = await bothPaths(THREE_SAME)
+
+        const expected = { 本命: [{ name: '角色 A', id: 42, image: null, count: 3 }] }
+        expect(api).toEqual(expected)
+        expect(snapshot).toEqual(expected)
+    })
+
+    it('4 个贡献者：A 拿 3、B 拿 1 → A 正常发布，B 的合计 1 < k 故 `其他` 不出现', async () => {
+        const { api, snapshot } = await bothPaths(THREE_ONE)
+
+        const expected = { 本命: [{ name: '角色 A', id: 42, image: null, count: 3 }] }
+        expect(api).toEqual(expected)
+        expect(snapshot).toEqual(expected)
+        expect(JSON.stringify(api)).not.toContain('角色 B')
+        expect(JSON.stringify(api)).not.toContain(STATS_OTHER_BUCKET_LABEL)
+    })
+
+    it('同一 user_hash 重复提交不重复计票', async () => {
+        const { api, snapshot } = await bothPaths(DUPLICATE_SUBMIT)
+
+        const expected = { 本命: [{ name: '角色 A', id: 42, image: null, count: 3 }] }
+        expect(api).toEqual(expected)
+        expect(snapshot).toEqual(expected)
+    })
+
+    it('候选与合并桶同格共存：合规候选在前，`其他` 固定排最后', async () => {
+        const { api, snapshot } = await bothPaths(PUBLISHED_PLUS_OTHER)
+
+        const expected = {
+            本命: [{ name: '角色 A', id: 42, image: null, count: 3 }, other(3)],
+        }
+        expect(api).toEqual(expected)
+        expect(snapshot).toEqual(expected)
+    })
+})
+
+describe('两条路径同口径', () => {
+    it('快照 Worker 写下的候选级抑制结果，读端 ROW 路径原样发布', async () => {
+        const { sqlite, db } = makeD1()
+        seed(sqlite, TWO_ONE)
+
+        // 先让 Worker 写快照，再读：读端必须按同一条 SQL 的口径发布（不重新公开候选）
+        const expected = { 本命: [other(STATS_MIN_CONTRIBUTORS)] }
+        expect(await runSnapshotWorker(sqlite, db)).toEqual(expected)
+
+        const { status, json, source } = await callStatsApi(db)
+        expect(status).toBe(200)
+        expect(source).toBe('ROW')
+        expect(json).toEqual(expected)
+    })
+
+    it('v3 快照（模板级抑制时代算出的 1 票候选）不再被当作当前格式端出去', async () => {
+        const { sqlite, db } = makeD1()
+        seed(sqlite, TWO_ONE)
+        sqlite
+            .prepare(
+                'INSERT OR REPLACE INTO statistics_cache (template_id, period, data, updated_at) VALUES (?, ?, ?, ?)',
+            )
+            .run(
+                TEMPLATE,
+                'all',
+                JSON.stringify({
+                    v: 3,
+                    slots: {
+                        本命: [
+                            { name: '角色 A', id: 42, image: null, count: 2 },
+                            { name: '角色 B', id: 7, image: null, count: 1 },
+                        ],
+                    },
+                }),
+                Math.floor(Date.now() / 1000),
+            )
+
+        const { json, source } = await callStatsApi(db)
+
+        expect(source).toBe('COMPUTED')
+        expect(json).toEqual({ 本命: [other(STATS_MIN_CONTRIBUTORS)] })
+    })
+})

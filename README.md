@@ -33,6 +33,7 @@
 - **隐私保护**: 
   - 本地优先：填坑进度自动保存在浏览器。
   - 匿名统计：仅收集匿名化的基础数据用于生成“热门模版”，绝无个人隐私追踪。
+  - 抑制门槛：模板级 **和** 候选级都要求至少 3 个独立贡献者（k≥3），不足的候选只计入格子的 `其他` 合计。
 
 ## 🚀 快速开始
 
@@ -87,6 +88,11 @@ cp .env.example .env
 
 - **`PRIVACY_SALT` 必填**：`/api/save` 与 `/api/template/create` 用它加盐哈希 IP，用作匿名统计的去重键。缺失时这两条写入直接 `500` 拒绝（不提供硬编码兜底盐——固定盐等于把 IPv4 哈希变成可穷举）。换盐等于换一套哈希，历史行无法再与新行关联。
 - **哈希版本（`saves.hash_version`）**：统计的贡献者门槛只聚合 `hash_version = 2` 的存档。2026-12 之前写入的行沿用旧摘要（`ip + salt`，随后改为带用途前缀 `oshigrid:ip:save`），同一个 IP 升级前后是两个不同的 `user_hash`；把两套混进 `COUNT(DISTINCT …)` 会把一个人算成两个贡献者，让真实只有 2 人的模板凑满 k=3 被发布。历史行与新哈希无法区分（都是 64 位十六进制），因此统一记为版本 1 并**显式排除**，不重算、不合并：老模板要等 3 个新版本贡献者才恢复发布，这是安全的一侧。换盐/换摘要算法时把 `shared/stats-publish.ts` 的 `SAVE_HASH_VERSION` +1，旧快照会因版本号不匹配自动重算。
+- **统计抑制口径（k-匿名，k=3，两层）**：`/api/stats` 与快照 Worker 共用同一条聚合 SQL（`shared/stats-publish.ts` 的 `buildTemplateStatsSql`），所以不存在「一边按候选抑制、一边按模板发布」。
+  - **模板级**：独立贡献者少于 3 人 → 整张表不发布，只返回 `{ suppressed: true, minContributors: 3 }`。
+  - **候选级**：通过模板门槛后，逐个候选数它的独立贡献者；不足 3 人的候选不出现名字、不出现自己的票数，按格子合并成一个 `其他` 桶。`其他` 只在「并入的票数合计 ≥ 3」时出现，且只报合计、不报有几个候选（否则等于把「这张卡只有 1 个人投」换个说法讲出来）；排序仍按票数降序，`其他` 固定在最后。
+  - 为什么要候选级：`bangumi_id` / `character_name` 全由客户端提供，不做真实性校验。只按模板抑制的话，知道目标投了哪个模板的人用 2 个 IP 各提交一份带假 id 的存档就能把 3 人门槛填满，再用「总数 − 自己的假票」反推出目标的确切选择；按候选抑制后，假票指向的候选同样只有 1~2 个独立贡献者，一样进不了榜。
+  - 快照版本 4 起按这个口径写入；v3 及更早的快照（可能存着 1~2 票的候选）按版本号不匹配全部失效重算，不等 26 小时 TTL。
 - **`BANGUMI_TOKEN` 可选**：`/api/search` 转发到 Bangumi 时带上的令牌；留空则走匿名额度，更容易被限流（429）。申请入口：bangumi.tv → 设置 → 个人令牌。
 - **`.env` 里的 `VITE_*` 是旧命名的遗留**：前端只调 `/api/search`，bundle 已不再读 `import.meta.env`，所以不建 `.env` 也能正常 `npm run dev` / `npm run build`；只有跑 `npx tsx scripts/probe-search.ts` 时才用得上（脚本按 `BANGUMI_TOKEN` → `VITE_BANGUMI_ACCESS_TOKEN` 取 token，两个文件都可以用 `export` 方式喂给它）。
 - 只跑 `npm run dev`（纯 vite）时 `/api/*` 由 `vite.config.ts` 代理到线上 `https://oshigrid.me`，本地 Functions 与 `.dev.vars` 都不参与；要改后端请用 `npm run dev:full`。

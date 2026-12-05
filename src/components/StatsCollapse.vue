@@ -114,7 +114,7 @@ function handleLoad() {
                     <!-- Top 3 Candidates -->
                     <div 
                         v-for="(cand, idx) in slot.candidates.slice(0, 3)"
-                        :key="cand.id"
+                        :key="cand.id ?? cand.name"
                         class="flex items-center gap-3"
                     >
                         <div 
