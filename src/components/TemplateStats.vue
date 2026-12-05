@@ -3,6 +3,7 @@ import { ref, onMounted, computed } from 'vue'
 import { useRoute } from 'vue-router'
 import { api } from '~/services/api'
 import { proxyImage } from '~/logic/imageUrl'
+import { sortStatsCandidates } from '~/logic/statsOrder'
 
 const route = useRoute()
 const loading = ref(false)
@@ -20,7 +21,9 @@ const dashboardData = computed(() => {
             const safeCandidates = Array.isArray(candidates) ? [...candidates] : []
             return {
                 label,
-                candidates: safeCandidates.sort((a, b) => (b.count || 0) - (a.count || 0))
+                // 票数降序，但 `其他` 合并桶固定最后（它的 count 是合计，
+                // 按票数排会压过真实候选；见 src/logic/statsOrder.ts）
+                candidates: sortStatsCandidates(safeCandidates)
             }
         }).filter(item => item.candidates.length > 0)
     } catch (e) {

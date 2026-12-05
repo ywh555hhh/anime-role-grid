@@ -79,7 +79,25 @@ export interface StatsCandidate {
     name: string;
     /** 封面图；`其他` 合并桶没有图片（null） */
     image: string | null;
+    /**
+     * 票数。真实候选 = 投它的独立贡献者数；`其他` 合并桶 = 被合并候选的票数**合计**
+     * （不是人数），口径见 shared/stats-publish.ts。
+     */
     count: number;
+}
+
+/**
+ * 候选级抑制的合并桶标签。
+ *
+ * 必须与 `shared/stats-publish.ts` 的 `STATS_OTHER_BUCKET_LABEL` 一致（前端无法
+ * 直接 import shared/：tsconfig.app 只覆盖 src/，vite 也只有 `~` 一个别名）。
+ * 两边用 `tests/stats-other-bucket-order.test.ts` 守住，不能只改一边。
+ */
+export const STATS_OTHER_BUCKET_LABEL = '其他';
+
+/** 这个候选是不是 `其他` 合并桶（无名字、无图、count 是合计） */
+export function isOtherBucket(candidate: Pick<StatsCandidate, 'name'>): boolean {
+    return candidate.name === STATS_OTHER_BUCKET_LABEL;
 }
 
 /**

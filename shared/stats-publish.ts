@@ -132,15 +132,6 @@ export function shouldSuppressStats(contributors: number): boolean {
 }
 
 /**
- * 单个候选是否可以带着名字和票数发布（候选级 k-匿名）。
- *
- * 与 `shouldSuppressStats` 同样 fail closed：NaN / undefined 一律当作「不可发布」。
- */
-export function isCandidatePublishable(votes: number): boolean {
-    return votes >= STATS_MIN_CONTRIBUTORS;
-}
-
-/**
  * 投票统计的聚合 SQL（读取端 `functions/api/stats` 与快照 Worker 共用）。
  *
  * 为什么放在 shared 里而不是各写一份：候选级抑制必须两边同口径，否则快照里
