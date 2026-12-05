@@ -40,6 +40,9 @@
 import {
     STATS_CONTRIBUTOR_PREDICATE,
     STATS_HASH_VERSION_PREDICATE,
+    STATS_MIN_CONTRIBUTORS,
+    STATS_OTHER_BUCKET_LABEL,
+    TRENDING_SNAPSHOT_VERSION,
     buildTemplateStatsSql,
     encodeStatsSnapshot,
     shouldSuppressStats,
@@ -63,7 +66,9 @@ interface Env {
  *   - functions/api/trending-templates.ts
  */
 const SNAPSHOT_KEYS = {
-    trending: (period: string) => `trending:${period}`,
+    // 键里带发布口径版本：换口径时旧快照（可能存着 1~2 票候选的精确票数）不再被读到，
+    // 而不是靠 `updated_at` 等它自己过期。
+    trending: (period: string) => `trending:v${TRENDING_SNAPSHOT_VERSION}:${period}`,
     trendingTemplates: 'trending-templates',
 } as const;
 
@@ -126,20 +131,34 @@ WITH agg AS MATERIALIZED (
     JOIN saves s ON si.save_id = s.id
     WHERE si.item_category = 'character'
     GROUP BY si.bangumi_id
+),
+-- 候选级抑制：与 /api/stats 同一条 k 口径，只是聚合维度不同（热榜没有模板维度）。
+-- 每个周期都把「独立贡献者 < k」的候选的票数合计起来，但**不传回候选本身**的
+-- 名字/id —— 只留按周期的三个合计值（is_other = 1 的那一行）。
+hidden AS (
+    SELECT SUM(CASE WHEN c24h >= 1 AND c24h < ${STATS_MIN_CONTRIBUTORS} THEN c24h ELSE 0 END) AS s24h,
+           SUM(CASE WHEN cWeek >= 1 AND cWeek < ${STATS_MIN_CONTRIBUTORS} THEN cWeek ELSE 0 END) AS sWeek,
+           SUM(CASE WHEN cAll  >= 1 AND cAll  < ${STATS_MIN_CONTRIBUTORS} THEN cAll  ELSE 0 END) AS sAll
+    FROM agg
 )
-SELECT id, name, image, c24h, cWeek, cAll
+SELECT 0 AS is_other, id, name, image, c24h, cWeek, cAll
 FROM agg
 WHERE id IN (
-    SELECT id FROM (SELECT id FROM agg WHERE c24h  > 0 ORDER BY c24h  DESC LIMIT ${TRENDING_LIMIT})
+    SELECT id FROM (SELECT id FROM agg WHERE c24h  >= ${STATS_MIN_CONTRIBUTORS} ORDER BY c24h  DESC LIMIT ${TRENDING_LIMIT})
     UNION
-    SELECT id FROM (SELECT id FROM agg WHERE cWeek > 0 ORDER BY cWeek DESC LIMIT ${TRENDING_LIMIT})
+    SELECT id FROM (SELECT id FROM agg WHERE cWeek >= ${STATS_MIN_CONTRIBUTORS} ORDER BY cWeek DESC LIMIT ${TRENDING_LIMIT})
     UNION
-    SELECT id FROM (SELECT id FROM agg WHERE cAll  > 0 ORDER BY cAll  DESC LIMIT ${TRENDING_LIMIT})
+    SELECT id FROM (SELECT id FROM agg WHERE cAll  >= ${STATS_MIN_CONTRIBUTORS} ORDER BY cAll  DESC LIMIT ${TRENDING_LIMIT})
 )
+UNION ALL
+SELECT 1 AS is_other, NULL AS id, '${STATS_OTHER_BUCKET_LABEL}' AS name, NULL AS image, s24h, sWeek, sAll
+FROM hidden
 `;
 
 interface TrendingRow {
-    id: number;
+    /** 1 = 被抑制候选的按周期合计（只有一行）；0 = 可发布的具名候选 */
+    is_other: number;
+    id: number | null;
     name: string;
     image: string | null;
     c24h: number;
@@ -149,7 +168,7 @@ interface TrendingRow {
 
 interface TrendingItem {
     name: string;
-    id: number;
+    id: number | null;
     image: string | null;
     count: number;
 }
@@ -157,13 +176,19 @@ interface TrendingItem {
 async function refreshTrending(db: D1Database): Promise<{ aggRows: number; written: number }> {
     const { results } = await db.prepare(TRENDING_SQL).all<TrendingRow>();
 
+    // 具名候选与被抑制候选的合计分成两批：后者只有一行（hidden CTE），
+    // 里面不含任何候选的名字/id，只按周期放着票数合计。
+    const publishedRows = results.filter((row) => Number(row.is_other) === 0);
+    const hiddenRow = results.find((row) => Number(row.is_other) === 1);
+
     const now = Math.floor(Date.now() / 1000);
     const statements = TRENDING_PERIODS.map((period) => {
         const column = TRENDING_WINDOW_COLUMN[period];
-        const countOf = (row: TrendingRow) => row[column];
+        const countOf = (row: TrendingRow) => Number(row[column]) || 0;
 
-        const top: TrendingItem[] = results
-            .filter((row) => countOf(row) > 0)
+        // 逐候选门槛：不足 k 的候选不进榜（不出现名字、不出现自己的票数）
+        const top: TrendingItem[] = publishedRows
+            .filter((row) => countOf(row) >= STATS_MIN_CONTRIBUTORS)
             .sort((a, b) => countOf(b) - countOf(a))
             .slice(0, TRENDING_LIMIT)
             .map((row) => ({
@@ -172,6 +197,17 @@ async function refreshTrending(db: D1Database): Promise<{ aggRows: number; writt
                 image: row.image,
                 count: countOf(row),
             }));
+
+        // `其他`：合计 >= k 才出现，只报合计、不报有几个候选，固定排最后。
+        const hiddenVotes = hiddenRow ? countOf(hiddenRow) : 0;
+        if (hiddenVotes >= STATS_MIN_CONTRIBUTORS) {
+            top.push({
+                name: STATS_OTHER_BUCKET_LABEL,
+                id: null,
+                image: null,
+                count: hiddenVotes,
+            });
+        }
 
         return db
             .prepare(

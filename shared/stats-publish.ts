@@ -89,6 +89,20 @@ export const SAVE_HASH_VERSION = 2;
 export const STATS_HASH_VERSION_PREDICATE = `s.hash_version = ${SAVE_HASH_VERSION}`;
 
 /**
+ * 热榜快照的版本号（写入端 `workers/snapshot-refresh` 与读取端
+ * `functions/api/trending.ts` 必须一致）。
+ *
+ * 2：热榜也从「票数 > 0 就发布」改成与 `/api/stats` 同一条 k 口径 —— 逐候选独立贡献者
+ * 不足 3 的不进榜（不出现名字与自己的票数），按周期汇总成一条 `其他`（合计 ≥ 3
+ * 才显示）。旧快照里存着 1~2 票候选的精确票数，必须整版失效：快照键与边缘缓存键
+ * 都带这个版本号，旧条目不再被读到。
+ *
+ * 注意部署顺序与统计快照相反：热榜是「Worker 先写新键、读端才会读到内容」，
+ * 所以先把 Worker 部署/跑一遍再上线读取端（否则会短暂返回空榜 —— 空数组，不是 500）。
+ */
+export const TRENDING_SNAPSHOT_VERSION = 2;
+
+/**
  * 快照 payload 版本；读端只认这个值，旧格式触发重算。
  *
  * 3：贡献者/票数只算 `hash_version = SAVE_HASH_VERSION`。旧快照可能把跨版本的

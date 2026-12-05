@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, shallowRef, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
+import { computed, ref, shallowRef, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import { useMagicKeys, watchDebounced, useStorage } from '@vueuse/core'
 import { api } from '~/services/api'
 import type { BgmSearchResultItem } from '~/types'
@@ -24,6 +24,13 @@ const offset = ref(0)
 const hasMore = ref(true)
 const trendingList = shallowRef<any[]>([])
 const trendingLoading = ref(true)
+/**
+ * 热榜的 `其他` 合并桶：与模板统计同一条 k 口径（独立投票人数不足 3 人的候选
+ * 不出名字、不单独展示，只按周期报一个合计）。它没有 id，不能当成可点选的候选。
+ */
+const otherTrending = computed(() => trendingList.value.find((item: any) => item.id == null) ?? null)
+/** 可以点进搜索/添加的具名候选（桶不在里面） */
+const rankedTrending = computed(() => trendingList.value.filter((item: any) => item.id != null))
 // UX优化: 记住用户上次选择的热门榜单周期，避免每次都要重新点击
 const activePeriod = useStorage<'12h' | '24h' | 'week' | 'all'>('anime-grid-trending-period', 'week')
 
@@ -505,11 +512,11 @@ onMounted(() => {
                  <div i-carbon-circle-dash class="animate-spin text-3xl text-gray-300" />
             </div>
 
-            <div v-else-if="trendingList.length > 0" class="flex flex-col gap-6">
+            <div v-else-if="rankedTrending.length > 0 || otherTrending" class="flex flex-col gap-6">
                  <!-- ... (Trending Cards unchanged) ... -->
                  <div class="grid grid-cols-3 gap-3">
                      <div
-                        v-for="item in trendingList.slice(0, 3)"
+                        v-for="item in rankedTrending.slice(0, 3)"
                         :key="item.id"
                         class="relative group cursor-pointer"
                         @click="handleAdd({
@@ -519,13 +526,13 @@ onMounted(() => {
                         } as any, $event)"
                       >
                          <div class="w-full aspect-[2/3] overflow-hidden rounded-xl bg-gray-100 relative shadow-md border-2" 
-                              :class="trendingList.indexOf(item) === 0 ? 'border-yellow-400 ring-2 ring-yellow-200' : (trendingList.indexOf(item) === 1 ? 'border-gray-300' : 'border-orange-300')">
+                              :class="rankedTrending.indexOf(item) === 0 ? 'border-yellow-400 ring-2 ring-yellow-200' : (rankedTrending.indexOf(item) === 1 ? 'border-gray-300' : 'border-orange-300')">
                             <div 
                                class="absolute top-0 left-0 z-10 px-2 py-1 text-xs font-black text-white rounded-br-xl shadow-sm flex items-center gap-1"
-                               :class="trendingList.indexOf(item) === 0 ? 'bg-gradient-to-r from-yellow-400 to-yellow-600' : (trendingList.indexOf(item) === 1 ? 'bg-gradient-to-r from-gray-300 to-gray-500' : 'bg-gradient-to-r from-orange-300 to-orange-500')"
+                               :class="rankedTrending.indexOf(item) === 0 ? 'bg-gradient-to-r from-yellow-400 to-yellow-600' : (rankedTrending.indexOf(item) === 1 ? 'bg-gradient-to-r from-gray-300 to-gray-500' : 'bg-gradient-to-r from-orange-300 to-orange-500')"
                             >
-                                <div v-if="trendingList.indexOf(item) === 0" class="i-carbon-trophy" />
-                                <span>NO.{{ trendingList.indexOf(item) + 1 }}</span>
+                                <div v-if="rankedTrending.indexOf(item) === 0" class="i-carbon-trophy" />
+                                <span>NO.{{ rankedTrending.indexOf(item) + 1 }}</span>
                             </div>
                             <img 
                                 :src="proxyImage(item.image)" 
@@ -540,11 +547,11 @@ onMounted(() => {
                       </div>
                  </div>
 
-                 <div v-if="trendingList.length > 3">
-                    <h4 class="text-xs font-bold text-gray-500 ml-1 mb-2">更多热门 (4-{{ trendingList.length }})</h4>
+                 <div v-if="rankedTrending.length > 3">
+                    <h4 class="text-xs font-bold text-gray-500 ml-1 mb-2">更多热门 (4-{{ rankedTrending.length }})</h4>
                     <div class="grid grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
                         <div
-                            v-for="item in trendingList.slice(3)"
+                            v-for="item in rankedTrending.slice(3)"
                             :key="item.id"
                             class="relative group cursor-pointer"
                             @click="handleAdd({
@@ -554,7 +561,7 @@ onMounted(() => {
                             } as any, $event)"
                         >
                             <div class="w-full aspect-[2/3] rounded-lg overflow-hidden bg-gray-100 relative shadow-sm border border-gray-100 group-hover:border-primary transition-colors">
-                                <span class="absolute top-0 left-0 bg-black/60 text-white text-[10px] px-1.5 rounded-br-lg font-bold z-10">{{ trendingList.indexOf(item) + 1 }}</span>
+                                <span class="absolute top-0 left-0 bg-black/60 text-white text-[10px] px-1.5 rounded-br-lg font-bold z-10">{{ rankedTrending.indexOf(item) + 1 }}</span>
                                 <img 
                                     :src="proxyImage(item.image)" 
                                     class="w-full h-full object-cover object-top group-hover:scale-105 transition-transform duration-300"
@@ -567,6 +574,17 @@ onMounted(() => {
                             </div>
                         </div>
                     </div>
+                 </div>
+
+                 <!-- `其他` 合并桶：只报合计、不报有几个候选，也不给名字 -->
+                 <div
+                    v-if="otherTrending"
+                    class="rounded-xl border border-dashed border-gray-200 bg-gray-50 px-4 py-3 text-center"
+                 >
+                    <p class="text-xs font-bold text-gray-600">其他 · {{ otherTrending.count }} 票</p>
+                    <p class="text-[10px] text-gray-400 mt-1">
+                        独立投票人数不足 3 人的候选已合并到这里，不单独展示名字
+                    </p>
                  </div>
 
             </div>

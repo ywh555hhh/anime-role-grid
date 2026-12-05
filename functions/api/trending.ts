@@ -1,3 +1,5 @@
+import { TRENDING_SNAPSHOT_VERSION } from '../../shared/stats-publish';
+
 interface Env {
     DB: D1Database;
 }
@@ -18,9 +20,13 @@ const VALID_PERIODS = new Set(['24h', 'week', 'all']);
  * 快照键前缀。
  *
  * **写入方是 `workers/snapshot-refresh/src/index.ts`，两边必须保持一致**，
- * 改动时请同时更新两处。
+ * 改动时请同时更新两处。键里带发布口径版本（`TRENDING_SNAPSHOT_VERSION`）：
+ * 换口径时旧快照（可能存着 1~2 票候选的精确票数）不再被读到。
+ *
+ * 重叠窗口：Worker 还没跑过新版本时这里查不到新键 → 返回空列表（200，不是 500）。
+ * 所以热榜的部署顺序与统计快照相反：**先跑 Worker，再上读取端**。
  */
-const SNAPSHOT_KEY_PREFIX = 'trending:';
+const SNAPSHOT_KEY_PREFIX = `trending:v${TRENDING_SNAPSHOT_VERSION}:`;
 
 /**
  * 新鲜度窗口（秒）：缓存条目在这个时间内视为「新鲜」，直接返回、不碰 D1。
@@ -75,9 +81,11 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
         const period = VALID_PERIODS.has(requested) ? requested : '24h';
 
         const cache = caches.default;
-        const cacheKey = new Request(`https://trending-cache.internal/${period}`, {
-            method: 'GET',
-        });
+        // 边缘缓存键带口径版本：升级前的条目（可能含 1~2 票候选）不再命中。
+        const cacheKey = new Request(
+            `https://trending-cache.internal/v${TRENDING_SNAPSHOT_VERSION}/${period}`,
+            { method: 'GET' },
+        );
         const cached = await cache.match(cacheKey);
 
         // 1) 缓存仍新鲜 → 直接返回，完全不碰 D1
