@@ -1336,7 +1336,12 @@ const stateSummary = computed(() => ({
             >
               <img :src="imgSrc(it.image, 400)" class="w-full aspect-[2/3] object-cover object-top bg-gray-100" loading="lazy" />
               <div class="p-1">
-                <div class="text-[10px] font-bold leading-tight line-clamp-2">{{ it.name }}</div>
+                <!-- 名字区固定两行高（`leading-tight` 1.25 × 2 = 2.5em）：卡片本身是个 button 元素，
+                     Chrome 会把它的内容块**垂直居中** —— 同一行里名字一行的卡内容短 12.5px，
+                     于是整块被居中下移，3 列之间的封面顶差 6.25px、评分行差 6.25px（实测
+                     309 / 315.25 / 315.23）。把名字区钉成两行后每张卡的说明区等高、居中变成
+                     空操作，封面顶、名字顶、评分行三条基线全对齐。 -->
+                <div class="text-[10px] font-bold leading-tight line-clamp-2 min-h-[2.5em]">{{ it.name }}</div>
                 <!-- 元信息行（评分/年份/平台）：三个字段一个都没有时就整行不渲染。
                      本地回落池没有 score/date/platform，原来这一行是 0 高但仍带 mt-1，
                      卡片说明区变成「上 4 下 8」，名字看着偏上 4px。 -->
