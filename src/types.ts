@@ -94,6 +94,19 @@ export interface StatsCandidate {
 }
 
 /**
+ * 统计接口的**对外缓存版本**（拼进请求 URL 的 `v` 参数）。
+ *
+ * 为什么需要：边缘缓存键已经带 `STATS_SNAPSHOT_VERSION`，但浏览器缓存的是**请求
+ * URL**。发布口径变化时 URL 不变，用户浏览器里那份 300 秒的旧响应（可能带着 1~2 票
+ * 候选的精确票数）在有效期内仍会被直接用掉。把版本号拼进 URL 就等于换了一个缓存键。
+ *
+ * 必须与 `shared/stats-publish.ts` 的 `STATS_SNAPSHOT_VERSION` 一致 —— `src/` 不能
+ * import `shared/`（tsconfig.app 只覆盖 src、vite 只有 `~` 别名），
+ * 由 `tests/stats-other-bucket-order.test.ts` 守着两边相等。
+ */
+export const STATS_API_VERSION = 4;
+
+/**
  * 候选级抑制的合并桶标签。
  *
  * 必须与 `shared/stats-publish.ts` 的 `STATS_OTHER_BUCKET_LABEL` 一致（前端无法

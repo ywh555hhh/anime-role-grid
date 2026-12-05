@@ -1,5 +1,5 @@
 import type { SaveGridPayload, CustomTemplate } from '~/types/grid'
-import type { BgmSearchResultItem } from '~/types'
+import { STATS_API_VERSION, type BgmSearchResultItem } from '~/types'
 
 /**
  * Service Layer: Centralizes all network communication.
@@ -141,7 +141,10 @@ export const api = {
     },
 
     async getTemplateStats(templateId: string, period: '24h' | 'week' | 'all' = 'all') {
-        const res = await fetch(`/api/stats/${templateId}?period=${period}`)
+        // `v` 只用于浏览器缓存键：发布口径变了就换 URL，避免用户在 300 秒内继续
+        // 用旧响应（见 src/types.ts 的 STATS_API_VERSION）。服务端忽略这个参数。
+        const url = `/api/stats/${templateId}?period=${period}&v=${STATS_API_VERSION}`
+        const res = await fetch(url)
         if (!res.ok) throw new Error(`Failed to load stats: ${res.status} ${res.statusText}`)
         return res.json()
     }
