@@ -256,6 +256,24 @@ const SAME_ID_THREE_NAMES: SeedSave[] = [
     { user: 'voter-3', items: [{ bangumiId: 42, name: 'ミク' }] },
 ]
 
+/**
+ * 51 个达标候选 + 1 个高票桶：服务端每格只下发前 50 个达标候选，桶不计入这个
+ * 上限（`其他` 固定排最后）。全部候选票数相同 → 按 `cname ASC` 打破平手，
+ * 结果确定：留下「角色 01」..「角色 50」，丢掉字典序最大的「角色 51」。
+ */
+const MANY_PLUS_BUCKET: SeedSave[] = [
+    ...Array.from({ length: 51 }, (_, index) => String(index + 1).padStart(2, '0')).flatMap((n) =>
+        Array.from({ length: 3 }, (_, u) => ({
+            user: `many-${n}-${u}`,
+            items: [{ bangumiId: 1000 + Number(n), name: `角色 ${n}` }],
+        })),
+    ),
+    // 被抑制的候选：2 票 + 1 票 = 合计 3 → `其他` 出现
+    { user: 'hidden-a1', items: [{ bangumiId: 5000, name: '隐藏 A' }] },
+    { user: 'hidden-a2', items: [{ bangumiId: 5000, name: '隐藏 A' }] },
+    { user: 'hidden-b1', items: [{ bangumiId: 5001, name: '隐藏 B' }] },
+]
+
 // ---------------------------------------------------------------- 两条路径
 
 async function callStatsApi(db: unknown): Promise<{
@@ -397,6 +415,34 @@ describe('候选的键是 Bangumi 实体 id，不是客户端给的名字', () =
             expect(slots.本命[0].id).toBe(42)
             expect(slots.本命[0].count).toBe(STATS_MIN_CONTRIBUTORS)
             expect(slots.本命[0].name).toBeTruthy()
+        }
+    })
+})
+
+describe('候选上限与合并桶互不挤占', () => {
+    it('51 个达标候选 + 高票桶 → 前 50 个达标候选 + 桶，桶不计入上限且排最后', async () => {
+        const { api, snapshot } = await bothPaths(MANY_PLUS_BUCKET)
+
+        for (const published of [api, snapshot]) {
+            const slots = published as Record<
+                string,
+                Array<{ name: string; count: number; other?: true }>
+            >
+            const slot = slots.本命
+            // 50 个达标候选 + 1 个桶
+            expect(slot).toHaveLength(51)
+            expect(slot.slice(0, 50).map((c) => c.name)).toEqual(
+                Array.from({ length: 50 }, (_, index) => `角色 ${String(index + 1).padStart(2, '0')}`),
+            )
+            expect(slot.slice(0, 50).some((c) => c.other === true)).toBe(false)
+            // 第 51 个达标候选被上限挤掉，只在桶里以票数形式存在
+            expect(slot.slice(0, 50).some((c) => c.name === '角色 51')).toBe(false)
+            // 桶在最后，且不被 50 上限吃掉
+            expect(slot[50].other).toBe(true)
+            expect(slot[50].name).toBe(STATS_OTHER_BUCKET_LABEL)
+            expect(slot[50].count).toBe(3)
+            expect(JSON.stringify(slot)).not.toContain('隐藏 A')
+            expect(JSON.stringify(slot)).not.toContain('隐藏 B')
         }
     })
 })

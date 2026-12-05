@@ -1,0 +1,325 @@
+// @vitest-environment node
+/**
+ * 同一个 `statistics_cache` 行，两个写入方（Pages 读端按需重算 / 快照 Worker）
+ * 的写入顺序
+ *
+ * 背景（backlog 复核追加 P2）：两端都对同一主键 `INSERT OR REPLACE`，没有「这段
+ * 结果是用哪一版数据算的」比较。O6 要求用**两个真实顺序**跑一遍，并给出确定性结论 ——
+ * 这一组用例就是这个结论：
+ *
+ *   1. 同一份数据、同一条共用 SQL → 谁先谁后，最终行内容都一样（口径是一致的，
+ *      不存在「Worker 一套、读端一套」）。
+ *   2. **已知缺口**：不同时间点的两次计算，后写者无条件赢 —— 哪怕它算的是更旧的
+ *      数据。这条用例把「谁赢、为什么（`INSERT OR REPLACE` 没有版本比较）」钉成
+ *      事实；将来若能版 UPSERT 落地，这条会失败，届时按新行为改写它（那才是修好）。
+ *
+ * 用真实 SQLite 跑：读取端 `functions/api/stats/<id>` 的 handler + 快照 Worker 的
+ * `/refresh`，都写真实语句。
+ */
+import { DatabaseSync } from 'node:sqlite'
+import { beforeEach, describe, expect, it } from 'vitest'
+import { onRequestGet as statsHandler } from '../functions/api/stats/[templateId]'
+import { decodeStatsSnapshot } from '../shared/stats-publish'
+import worker from '../workers/snapshot-refresh/src/index'
+
+const TEMPLATE = 'sixxy'
+
+// ---------------------------------------------------------------- 边缘缓存桩
+
+interface StoredEntry {
+    body: string
+    status: number
+    headers: Record<string, string>
+}
+
+const cacheStore = new Map<string, StoredEntry>()
+
+;(globalThis as unknown as { caches: unknown }).caches = {
+    default: {
+        async match(req: Request): Promise<Response | undefined> {
+            const hit = cacheStore.get(req.url)
+            if (!hit) return undefined
+            return new Response(hit.body, { status: hit.status, headers: hit.headers })
+        },
+        async put(req: Request, res: Response): Promise<void> {
+            cacheStore.set(req.url, {
+                body: await res.text(),
+                status: res.status,
+                headers: Object.fromEntries(res.headers),
+            })
+        },
+    },
+}
+
+// ---------------------------------------------------------------- 真实 SQLite + D1 适配
+
+const SCHEMA = `
+CREATE TABLE saves (
+    id TEXT PRIMARY KEY,
+    template_id TEXT NOT NULL,
+    user_hash TEXT NOT NULL,
+    custom_title TEXT,
+    device_type TEXT,
+    referer TEXT,
+    idempotency_key TEXT,
+    hash_version INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE save_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    save_id TEXT NOT NULL,
+    slot_index INTEGER,
+    slot_label TEXT,
+    character_name TEXT,
+    img_url TEXT,
+    bangumi_id INTEGER,
+    item_category TEXT,
+    subject_type TEXT
+);
+CREATE TABLE custom_templates (id TEXT PRIMARY KEY, type TEXT, title TEXT, config TEXT, created_at INTEGER);
+CREATE TABLE statistics_cache (
+    template_id TEXT NOT NULL,
+    period TEXT NOT NULL,
+    data TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (template_id, period)
+);
+CREATE TABLE snapshot_cache (key TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at INTEGER NOT NULL);
+`
+
+function makeD1() {
+    const sqlite = new DatabaseSync(':memory:')
+    sqlite.exec(SCHEMA)
+
+    const db = {
+        prepare(sql: string) {
+            let binds: unknown[] = []
+            return {
+                bind(...values: unknown[]) {
+                    binds = values
+                    return this
+                },
+                async first() {
+                    return sqlite.prepare(sql).get(...(binds as never[])) ?? null
+                },
+                async all() {
+                    return { results: sqlite.prepare(sql).all(...(binds as never[])) }
+                },
+                async run() {
+                    sqlite.prepare(sql).run(...(binds as never[]))
+                    return { success: true }
+                },
+            }
+        },
+        async batch(statements: Array<{ run: () => Promise<unknown> }>) {
+            for (const statement of statements) await statement.run()
+        },
+    }
+
+    return { sqlite, db }
+}
+
+function addSave(
+    sqlite: DatabaseSync,
+    user: string,
+    items: Array<{ bangumiId: number; name: string }>,
+): void {
+    const saveId = crypto.randomUUID()
+    sqlite
+        .prepare(
+            'INSERT INTO saves (id, template_id, user_hash, hash_version, created_at) VALUES (?, ?, ?, ?, ?)',
+        )
+        .run(saveId, TEMPLATE, user, 2, Math.floor(Date.now() / 1000))
+    items.forEach((item, index) => {
+        sqlite
+            .prepare(
+                `INSERT INTO save_items (save_id, slot_index, slot_label, character_name, img_url, bangumi_id, item_category)
+                 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            )
+            .run(saveId, index, '本命', item.name, null, item.bangumiId, 'character')
+    })
+}
+
+const A = { bangumiId: 42, name: '角色 A' }
+const B = { bangumiId: 7, name: '角色 B' }
+
+/** D1：3 个人投 A（模板刚够门槛），没有 B */
+function seedD1(sqlite: DatabaseSync): void {
+    addSave(sqlite, 'a1', [A])
+    addSave(sqlite, 'a2', [A])
+    addSave(sqlite, 'a3', [A])
+}
+
+/** D2 = D1 + 3 个人投 B（B 也达标，输出会多一条） */
+function evolveToD2(sqlite: DatabaseSync): void {
+    addSave(sqlite, 'b1', [B])
+    addSave(sqlite, 'b2', [B])
+    addSave(sqlite, 'b3', [B])
+}
+
+async function runWorker(sqlite: DatabaseSync, db: unknown): Promise<void> {
+    const res = await worker.fetch(
+        new Request('https://snapshot.internal/refresh', {
+            method: 'POST',
+            headers: { authorization: 'Bearer test-token' },
+        }),
+        { DB: db, REFRESH_TOKEN: 'test-token' } as never,
+        {} as never,
+    )
+    const outcome = (await res.json()) as { failures: unknown[] }
+    if (outcome.failures.length > 0) {
+        throw new Error(`snapshot worker had failures: ${JSON.stringify(outcome.failures)}`)
+    }
+    void sqlite
+}
+
+async function readViaApi(db: unknown): Promise<{ json: unknown; source: string | null }> {
+    const res = await statsHandler({
+        request: new Request(`https://oshigrid.me/api/stats/${TEMPLATE}?period=all`),
+        env: { DB: db },
+        params: { templateId: TEMPLATE },
+        waitUntil: () => undefined,
+    } as never)
+    return {
+        json: await res.json(),
+        source: res.headers.get('X-Stats-Source'),
+    }
+}
+
+function storedRow(sqlite: DatabaseSync): { data: string; updated_at: number } {
+    const row = sqlite
+        .prepare('SELECT data, updated_at FROM statistics_cache WHERE template_id = ? AND period = ?')
+        .get(TEMPLATE, 'all') as { data: string; updated_at: number } | undefined
+    if (!row) throw new Error('statistics_cache 里没有快照行')
+    return row
+}
+
+/** 行的「内容」：去掉版本包装里的时间无关部分，只看发布结果 */
+function publishedOf(sqlite: DatabaseSync): unknown {
+    return decodeStatsSnapshot(JSON.parse(storedRow(sqlite).data))
+}
+
+beforeEach(() => {
+    cacheStore.clear()
+})
+
+// ---------------------------------------------------------------- 用例
+
+describe('一个快照行、两个写入方', () => {
+    it('顺序 A：读端先算 D1 写入 → Worker 再算 D2 覆盖 → 最终 = D2 的结果', async () => {
+        const { sqlite, db } = makeD1()
+        seedD1(sqlite)
+
+        // 1) 读端按需重算（写 S(D1)）
+        cacheStore.clear()
+        const first = await readViaApi(db)
+        expect(first.source).toBe('COMPUTED')
+        expect(publishedOf(sqlite)).toEqual({
+            本命: [{ name: '角色 A', id: 42, image: null, count: 3 }],
+        })
+        const s1 = storedRow(sqlite).data
+
+        // 2) 数据变了（D2），Worker 全量刷新
+        evolveToD2(sqlite)
+        await runWorker(sqlite, db)
+        const finalFromWorker = publishedOf(sqlite)
+        expect(finalFromWorker).toEqual({
+            本命: [
+                { name: '角色 A', id: 42, image: null, count: 3 },
+                { name: '角色 B', id: 7, image: null, count: 3 },
+            ],
+        })
+        expect(storedRow(sqlite).data).not.toBe(s1)
+    })
+
+    it('顺序 B：Worker 先算 D1 写入 → 读端在 D2 上重算覆盖 → 最终同样 = D2 的结果', async () => {
+        const { sqlite, db } = makeD1()
+        seedD1(sqlite)
+
+        // 1) Worker 先写 S(D1)
+        await runWorker(sqlite, db)
+        const s1 = storedRow(sqlite).data
+
+        // 2) 数据变成 D2；让读端必须重算（删掉行，模拟快照 miss）
+        evolveToD2(sqlite)
+        sqlite.prepare('DELETE FROM statistics_cache').run()
+        cacheStore.clear()
+        await readViaApi(db)
+
+        // 与顺序 A 的最终内容完全一致：同一份数据 + 同一条共用 SQL
+        expect(publishedOf(sqlite)).toEqual({
+            本命: [
+                { name: '角色 A', id: 42, image: null, count: 3 },
+                { name: '角色 B', id: 7, image: null, count: 3 },
+            ],
+        })
+        expect(storedRow(sqlite).data).not.toBe(s1)
+    })
+
+    it('两种顺序在同一份数据上产出的行内容逐字节相同（口径唯一）', async () => {
+        const runs: string[] = []
+
+        for (const workerFirst of [false, true]) {
+            const { sqlite, db } = makeD1()
+            seedD1(sqlite)
+            evolveToD2(sqlite)
+
+            if (workerFirst) {
+                await runWorker(sqlite, db)
+                sqlite.prepare('DELETE FROM statistics_cache').run()
+                cacheStore.clear()
+                await readViaApi(db)
+            } else {
+                cacheStore.clear()
+                await readViaApi(db)
+                await runWorker(sqlite, db)
+            }
+            runs.push(storedRow(sqlite).data)
+        }
+
+        expect(runs[0]).toBe(runs[1])
+    })
+
+    it('已知缺口（P2，尚未修）：不同时间点的两次计算，后写者无条件赢，不看数据新旧', async () => {
+        const { sqlite, db } = makeD1()
+        seedD1(sqlite)
+
+        // 1) 用 D1 算一次（S1）
+        cacheStore.clear()
+        await readViaApi(db)
+        const s1 = storedRow(sqlite).data
+        expect(decodeStatsSnapshot(JSON.parse(s1))).toEqual({
+            本命: [{ name: '角色 A', id: 42, image: null, count: 3 }],
+        })
+
+        // 2) 数据推进到 D2，再用 D2 算一次（S2）
+        evolveToD2(sqlite)
+        sqlite.prepare('DELETE FROM statistics_cache').run()
+        cacheStore.clear()
+        await readViaApi(db)
+        expect(publishedOf(sqlite)).toEqual({
+            本命: [
+                { name: '角色 A', id: 42, image: null, count: 3 },
+                { name: '角色 B', id: 7, image: null, count: 3 },
+            ],
+        })
+
+        // 3) 模拟「更早开始、更晚落库」的写方：把 S1 原样写回去（两端用的都是这条语句）
+        sqlite
+            .prepare(
+                'INSERT OR REPLACE INTO statistics_cache (template_id, period, data, updated_at) VALUES (?, ?, ?, ?)',
+            )
+            .run(TEMPLATE, 'all', s1, Math.floor(Date.now() / 1000))
+        cacheStore.clear()
+
+        // 结论（确定性）：后写者赢，读端看到的是**更旧**的 D1 结果。
+        // 这是 backlog「Worker 旧快照覆盖读端新结果」那条 P2，实现是
+        // `INSERT OR REPLACE` 没有「结果基于哪版数据」的比较；修法是条件 UPSERT。
+        // 将来这条变成「旧结果被拒绝」时，本用例必须按新行为改写（那时才算修好）。
+        const finalRead = await readViaApi(db)
+        expect(finalRead.source).toBe('ROW')
+        expect(finalRead.json).toEqual({
+            本命: [{ name: '角色 A', id: 42, image: null, count: 3 }],
+        })
+    })
+})
