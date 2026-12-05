@@ -26,6 +26,19 @@ describe('上线顺序文档', () => {
         expect(readme).toContain('docs/DEPLOY-ORDER.md')
     })
 
+    it('复核指引存在、被 README 链接，且指向三处必验代码与两条上线顺序', () => {
+        const guide = path.join(ROOT, 'docs/REVIEW-GUIDE.md')
+        expect(fs.existsSync(guide), 'docs/REVIEW-GUIDE.md 不见了（30 分钟复核入口）').toBe(true)
+        const text = fs.readFileSync(guide, 'utf8')
+        expect(readme).toContain('docs/REVIEW-GUIDE.md')
+        expect(text).toContain('buildTemplateStatsSql')
+        expect(text).toContain('STATS_SNAPSHOT_UPSERT_SQL')
+        expect(text).toContain('STATS_API_VERSION')
+        // 两条方向相反的部署顺序必须在复核指引里再出现一次
+        expect(text).toContain('Pages 先')
+        expect(text).toContain('Worker 先')
+    })
+
     it('两个方向都写清楚，且方向不能反', () => {
         // 统计：Pages 先、Worker 后
         expect(doc).toMatch(/统计[^\n]*Pages[^\n]*先/i)
@@ -36,6 +49,12 @@ describe('上线顺序文档', () => {
         expect(doc).toContain('v4')
         expect(doc).toContain('v3')
         expect(doc).toMatch(/模板级/)
+    })
+
+    it('记录「抗差分推断：不做」的拍板与理由（防止半年后有人按「顺手加强」翻案）', () => {
+        expect(doc).toContain('抗差分推断')
+        expect(doc).toContain('推不出投票者与具体选择的对应关系')
+        expect(readme).toContain('推不出投票者与具体选择的对应关系')
     })
 
     it('冒烟检查覆盖 `其他` 桶的形状（other 标记与合计 >= k）', () => {
