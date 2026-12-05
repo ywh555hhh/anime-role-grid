@@ -65,6 +65,7 @@ npm run dev
 # 3. 类型检查 / 静态检查（build 会顺带跑类型检查，想看单点结果用这两个）
 npm run typecheck   # vue-tsc -b，项目引用覆盖 src/ 与 tests/
 npm run lint        # oxlint，扫 src functions shared workers scripts tests 与根配置
+npm run check       # schema.sql 与 migrations/ 的最终结构必须一致（改迁移必跑）
 ```
 
 #### 本地环境变量（`.dev.vars` / `.env`）
@@ -91,6 +92,7 @@ cp .env.example .env
 - **统计抑制口径（k-匿名，k=3，两层）**：`/api/stats` 与快照 Worker 共用同一条聚合 SQL（`shared/stats-publish.ts` 的 `buildTemplateStatsSql`），所以不存在「一边按候选抑制、一边按模板发布」。
   - **模板级**：独立贡献者少于 3 人 → 整张表不发布，只返回 `{ suppressed: true, minContributors: 3 }`。
   - **候选级**：通过模板门槛后，逐个候选数它的独立贡献者；不足 3 人的候选不出现名字、不出现自己的票数，按格子合并成一个 `其他` 桶。`其他` 只在「并入的票数合计 ≥ 3」时出现，且只报合计、不报有几个候选（否则等于把「这张卡只有 1 个人投」换个说法讲出来）；排序仍按票数降序，`其他` 固定在最后。
+  - **候选的键是 Bangumi 实体**（`slot_label + item_category + bangumi_id`），不是客户端传来的 `character_name`：按名字分组时，两个不同 id 的同名实体（2 票 + 1 票）会被并成 3 票，那个只有 1 人的实体连它的 id 一起被发布，抑制当场失效；反过来同一个 id 换了写法会被拆开、各自不足 3 人而被过度抑制。名字/图片取组内 `MAX(...)`（服务端没有可信元数据可查，那是 backlog 的 A 方案）。
   - 为什么要候选级：`bangumi_id` / `character_name` 全由客户端提供，不做真实性校验。只按模板抑制的话，知道目标投了哪个模板的人用 2 个 IP 各提交一份带假 id 的存档就能把 3 人门槛填满，再用「总数 − 自己的假票」反推出目标的确切选择；按候选抑制后，假票指向的候选同样只有 1~2 个独立贡献者，一样进不了榜。
   - 快照版本 4 起按这个口径写入；v3 及更早的快照（可能存着 1~2 票的候选）按版本号不匹配全部失效重算，不等 26 小时 TTL。
 - **`BANGUMI_TOKEN` 可选**：`/api/search` 转发到 Bangumi 时带上的令牌；留空则走匿名额度，更容易被限流（429）。申请入口：bangumi.tv → 设置 → 个人令牌。

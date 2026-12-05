@@ -230,6 +230,27 @@ const PUBLISHED_PLUS_OTHER: SeedSave[] = [
     { user: 'c1', items: [C] },
 ]
 
+/**
+ * 同名不同 id：2 票的实体与 1 票的实体共用同一个 `character_name`。
+ * 按名字分组时它们会被并成 3 票 → 那个只有 1 人的实体连它的 id 一起被发布，
+ * 候选级抑制当场失效。按实体 id 分组后两者各自不足 k，只能进 `其他`。
+ */
+const SAME_NAME_TWO_IDS: SeedSave[] = [
+    { user: 'voter-1', items: [{ bangumiId: 42, name: '角色 A' }] },
+    { user: 'voter-2', items: [{ bangumiId: 42, name: '角色 A' }] },
+    { user: 'voter-3', items: [{ bangumiId: 99, name: '角色 A' }] },
+]
+
+/**
+ * 同一个 id 的三种写法（用户手改名字）：按名字分组会被拆成 1+1+1 各自不足 k
+ * 而过度抑制；按实体 id 分组才能正确算作 3 个人。
+ */
+const SAME_ID_THREE_NAMES: SeedSave[] = [
+    { user: 'voter-1', items: [{ bangumiId: 42, name: '初音ミク' }] },
+    { user: 'voter-2', items: [{ bangumiId: 42, name: 'Miku' }] },
+    { user: 'voter-3', items: [{ bangumiId: 42, name: 'ミク' }] },
+]
+
 // ---------------------------------------------------------------- 两条路径
 
 async function callStatsApi(db: unknown): Promise<{
@@ -344,6 +365,34 @@ describe('候选级抑制：不足 k 的候选并入 `其他`', () => {
         }
         expect(api).toEqual(expected)
         expect(snapshot).toEqual(expected)
+    })
+})
+
+describe('候选的键是 Bangumi 实体 id，不是客户端给的名字', () => {
+    it('同名不同 id（2 票 + 1 票）→ 两个实体都不出现，只合并成 `其他` 合计 3', async () => {
+        const { api, snapshot } = await bothPaths(SAME_NAME_TWO_IDS)
+
+        const expected = { 本命: [other(STATS_MIN_CONTRIBUTORS)] }
+        expect(api).toEqual(expected)
+        expect(snapshot).toEqual(expected)
+
+        // 只有 1 个人的那个实体（id 99）不能借同名实体的票数发布出去
+        const serialized = JSON.stringify(api)
+        expect(serialized).not.toContain('角色 A')
+        expect(serialized).not.toContain('99')
+        expect((api as Record<string, unknown[]>).本命).toHaveLength(1)
+    })
+
+    it('同一 id 三种名字（1+1+1）→ 按实体合并为 3 票正常发布（不是过度抑制）', async () => {
+        const { api, snapshot } = await bothPaths(SAME_ID_THREE_NAMES)
+
+        for (const published of [api, snapshot]) {
+            const slots = published as Record<string, Array<{ name: string; id: number; count: number }>>
+            expect(slots.本命).toHaveLength(1)
+            expect(slots.本命[0].id).toBe(42)
+            expect(slots.本命[0].count).toBe(STATS_MIN_CONTRIBUTORS)
+            expect(slots.本命[0].name).toBeTruthy()
+        }
     })
 })
 

@@ -141,6 +141,13 @@ export function shouldSuppressStats(contributors: number): boolean {
  *
  * 口径（见文件头）：
  *   - 只算当前哈希版本、只算 `bangumi_id > 0` 的条目（与模板级门槛的谓词一致）；
+ *   - 候选的键是**Bangumi 实体**（`slot_label + item_category + bangumi_id`），
+ *     不是客户端传来的名字：按名字分组时，两个不同 id 的同名实体（2 票 + 1 票）
+ *     会被并成一组算作 3 票，于是那个只有 1 人的实体连它的 id/名字一起被发布，
+ *     候选级抑制当场失效。反过来，同一个 id 换了写法（用户手改名字）会被拆成
+ *     几组各自不足 k 而被过度抑制 —— 两个方向都不对，所以键必须是实体 id。
+ *     名字/图片取组内 `MAX(...)`（服务端没有可信元数据可查，见 backlog 的 A 方案），
+ *     因此同名不同 id 会各自成行、各自过门槛。
  *   - 每个候选的票数 = `COUNT(DISTINCT s.user_hash)`；
  *   - 票数 >= k 的候选按票数降序取前 `topPerSlot` 个；
  *   - 票数 < k 的候选不出现，按格子把票数合计成一个 `其他` 行；该行只在
@@ -152,17 +159,20 @@ export function shouldSuppressStats(contributors: number): boolean {
 export function buildTemplateStatsSql(topPerSlot: number = STATS_TOP_PER_SLOT): string {
     return `
     WITH agg AS (
-        SELECT i.slot_label     AS slot,
-               i.character_name AS cname,
-               MAX(i.bangumi_id) AS bid,
-               MAX(i.img_url)    AS img,
+        SELECT i.slot_label             AS slot,
+               i.item_category          AS cat,
+               i.bangumi_id             AS bid,
+               MAX(i.character_name)    AS cname,
+               MAX(i.img_url)           AS img,
                COUNT(DISTINCT s.user_hash) AS votes
         FROM saves s
         JOIN save_items i ON i.save_id = s.id
         WHERE s.template_id = ?
           AND ${STATS_HASH_VERSION_PREDICATE}
           AND i.bangumi_id IS NOT NULL AND i.bangumi_id > 0
-        GROUP BY i.slot_label, i.character_name
+        -- 按实体聚合（而不是按客户端给的名字）：同名不同 id 不能共用门槛。
+        -- item_category 也在键里：character / subject 的 id 是两套命名空间。
+        GROUP BY i.slot_label, i.item_category, i.bangumi_id
     ),
     published AS (
         SELECT slot, cname, bid, img, votes
