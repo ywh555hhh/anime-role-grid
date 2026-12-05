@@ -1100,20 +1100,32 @@ const stateSummary = computed(() => ({
         </VueDraggable>
 
         <!-- 编辑控件 -->
+        <!--
+          这一列的四个控件都带 `focus:ring-inset`：聚焦环画在**控件内侧**，不是外侧。
+
+          为什么：列的内容高正好是 20（色板）+ 4（间距）+ 40（三件套）= 64，也就是整行的内容盒
+          高度 —— 色板贴着行的内容顶、三件套贴着内容底，一点余量都没有；而聚焦环是 2px、画在
+          border box **外侧**，于是被行的 `overflow-hidden` 按边切掉：色板的环上沿整条看不见，
+          ▲▼✕ 的环下沿整条看不见（390×844 headless chrome 逐像素数：色板外上 0 / 外下 576 /
+          外左 448 / 外右 448 个粉像素，✕ 外上 1088 / 外下 0 / 外左 1087 / 外右 1087）。
+          环改画在内侧后四边都在控件自己的盒子里，裁不到；宽度 2px、颜色 primary/50、圆角、
+          尺寸、行高、间距**一个都没变** —— 这是唯一不改几何的修法（把行撑高会动布局，
+          那属于另一个决定）。
+        -->
         <div v-if="editMode" class="shrink-0 flex flex-col items-center justify-center gap-1 pr-1" data-role="tier-editor">
           <input
             type="color"
             :value="tier.color"
-            class="w-6 h-5 p-0 border-0 bg-transparent hg-ctl"
+            class="w-6 h-5 p-0 border-0 bg-transparent hg-ctl focus:ring-inset"
             aria-label="层级颜色"
             @input="recolorTier(tier, ($event.target as HTMLInputElement).value)"
           />
           <div class="flex items-center gap-1">
             <!-- 三件套 16×16 → 40×40：390 下手指够不着 16px 的键；40 是这个 64px 行里
                  一行放三个的上限（色板 20 + 间距 4 + 40 = 64，正好等于行内容高）。 -->
-            <button class="w-10 h-10 flex items-center justify-center text-[10px] leading-none bg-gray-100 rounded hg-ctl hover:bg-gray-200" :disabled="ti === 0" aria-label="上移层级" @click="moveTier(ti, -1)">▲</button>
-            <button class="w-10 h-10 flex items-center justify-center text-[10px] leading-none bg-gray-100 rounded hg-ctl hover:bg-gray-200" :disabled="ti === tiers.length - 1" aria-label="下移层级" @click="moveTier(ti, 1)">▼</button>
-            <button class="w-10 h-10 flex items-center justify-center text-[10px] leading-none bg-red-50 text-red-500 rounded hg-ctl hover:bg-red-100" aria-label="删除层级" @click="removeTier(tier)">✕</button>
+            <button class="w-10 h-10 flex items-center justify-center text-[10px] leading-none bg-gray-100 rounded hg-ctl focus:ring-inset hover:bg-gray-200" :disabled="ti === 0" aria-label="上移层级" @click="moveTier(ti, -1)">▲</button>
+            <button class="w-10 h-10 flex items-center justify-center text-[10px] leading-none bg-gray-100 rounded hg-ctl focus:ring-inset hover:bg-gray-200" :disabled="ti === tiers.length - 1" aria-label="下移层级" @click="moveTier(ti, 1)">▼</button>
+            <button class="w-10 h-10 flex items-center justify-center text-[10px] leading-none bg-red-50 text-red-500 rounded hg-ctl focus:ring-inset hover:bg-red-100" aria-label="删除层级" @click="removeTier(tier)">✕</button>
           </div>
         </div>
       </div>
