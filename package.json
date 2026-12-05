@@ -10,6 +10,7 @@
     "preview": "vite preview",
     "test": "vitest",
     "typecheck": "vue-tsc -b",
+    "check": "node scripts/check-schema-parity.mjs",
     "lint": "oxlint src functions shared workers scripts tests vite.config.ts vitest.config.ts uno.config.ts"
   },
   "dependencies": {
