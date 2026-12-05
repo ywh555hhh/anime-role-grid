@@ -51,6 +51,17 @@ describe('上线顺序文档', () => {
         expect(doc).toMatch(/模板级/)
     })
 
+    it('顶部有「上线前必须由人确认的 4 条」，且四条都在', () => {
+        const top = doc.slice(0, doc.indexOf('## 0. 这次变了什么'))
+        expect(top).toContain('上线前必须由人确认的 4 条')
+        expect(top).toContain('存量模板统计全部 suppressed')
+        expect(top).toContain('yes/no 预言机')
+        expect(top).toContain('17.7%')
+        expect(top).toContain('禁止单独回滚 Worker')
+        // 必须是可勾的确认项，不是叙述
+        expect((top.match(/- \[ \]/g) ?? []).length).toBe(4)
+    })
+
     it('记录「抗差分推断：不做」的拍板与理由（防止半年后有人按「顺手加强」翻案）', () => {
         expect(doc).toContain('抗差分推断')
         expect(doc).toContain('推不出投票者与具体选择的对应关系')
