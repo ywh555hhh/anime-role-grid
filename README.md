@@ -146,6 +146,10 @@ cp .env.example .env
 
 详细的开发文档、技术方案和运营报告请查阅：[Documentation](./docs/README.md)
 
+**上线前必读**：[上线顺序（快照格式版本变更）](./docs/DEPLOY-ORDER.md) —— 统计快照
+`STATS_SNAPSHOT_VERSION` 与热榜快照 `TRENDING_SNAPSHOT_VERSION` 的部署方向**相反**
+（统计 Pages 先、热榜 Worker 先），弄反会分别导致「1~2 票候选重新泄露」和「榜变空」。
+
 ## 🔎 手工探针
 
 Bangumi 搜索（真实 api.bgm.tv，需要 token 与网络，不进 CI）：

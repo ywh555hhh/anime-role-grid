@@ -1,0 +1,48 @@
+// @vitest-environment node
+/**
+ * `docs/DEPLOY-ORDER.md` 的存在性 / 关键结论守卫
+ *
+ * 为什么值得写测试：这份文档就是今天这批改动的**上线前提**。两个快照版本号的
+ * 部署方向相反（统计 Pages 先、热榜 Worker 先），弄反分别会导致「1~2 票候选
+ * 重新泄露」和「榜变空」。文档被删掉、或者有人把方向写反，代码测试全绿也发现
+ * 不了 —— 所以在这里钉住那几句结论。
+ */
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { describe, expect, it } from 'vitest'
+
+const ROOT = fileURLToPath(new URL('../', import.meta.url))
+const DOC = path.join(ROOT, 'docs/DEPLOY-ORDER.md')
+const README = path.join(ROOT, 'README.md')
+
+const doc = fs.existsSync(DOC) ? fs.readFileSync(DOC, 'utf8') : ''
+const readme = fs.readFileSync(README, 'utf8')
+
+describe('上线顺序文档', () => {
+    it('存在，且被 README 链接', () => {
+        expect(fs.existsSync(DOC), 'docs/DEPLOY-ORDER.md 不见了（上线前提）').toBe(true)
+        expect(doc.length).toBeGreaterThan(1000)
+        expect(readme).toContain('docs/DEPLOY-ORDER.md')
+    })
+
+    it('两个方向都写清楚，且方向不能反', () => {
+        // 统计：Pages 先、Worker 后
+        expect(doc).toMatch(/统计[^\n]*Pages[^\n]*先/i)
+        expect(doc).toMatch(/21?\.1|1\.1/)
+        // 热榜：Worker 先、读端后
+        expect(doc).toMatch(/热榜[^\n]*Worker[^\n]*先/i)
+        // 弄反的后果必须写出来（旧读端不认识 v4 → 用模板级逻辑重算并覆盖回 v3）
+        expect(doc).toContain('v4')
+        expect(doc).toContain('v3')
+        expect(doc).toMatch(/模板级/)
+    })
+
+    it('包含上线当天要盯的指标、回滚步骤与检查清单', () => {
+        expect(doc).toContain('rows_read')
+        expect(doc).toMatch(/回滚/)
+        expect(doc).toMatch(/\[ \]/) // 可勾选清单
+        expect(doc).toContain('STATS_SNAPSHOT_VERSION')
+        expect(doc).toContain('TRENDING_SNAPSHOT_VERSION')
+    })
+})
