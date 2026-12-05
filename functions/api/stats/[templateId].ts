@@ -2,6 +2,8 @@ import {
     STATS_CONTRIBUTOR_PREDICATE,
     STATS_HASH_VERSION_PREDICATE,
     STATS_SNAPSHOT_VERSION,
+    STATS_SNAPSHOT_UPSERT_SQL,
+    buildTemplateStatsSql,
     decodeStatsSnapshot,
     encodeStatsSnapshot,
     isSuppressedStats,
@@ -294,12 +296,20 @@ async function templateExists(env: Env, templateId: string): Promise<boolean> {
     return row !== null && row !== undefined
 }
 
+/**
+ * 聚合 SQL 的行（列名见 shared/stats-publish.ts 的 `buildTemplateStatsSql`）。
+ *
+ * 行已经是「可发布」的最终集合：票数不足 k 的候选已被 SQL 合并成 `其他` 行，
+ * 这里只做分组，不再有任何抑制判断（避免读端和快照 Worker 各有一套口径）。
+ */
 interface StatsRow {
-    slot_label: string
-    character_name: string
-    bangumi_id: number | null
-    img_url: string | null
-    vote_count: number
+    slot: string
+    cname: string
+    bid: number | null
+    img: string | null
+    votes: number
+    /** 1 = 该格子被抑制候选的合计（`其他` 行）；0 = 真实候选 */
+    is_other: number
 }
 
 interface StatsCandidate {
@@ -328,6 +338,9 @@ type StatsBySlot = Record<string, StatsCandidate[]>
  *
  * 走 idx_saves_template，读取量只与该模板的 saves 数有关。
  * 读快照的请求不会走到这里：只有 ROW miss / 旧格式 / 重算时才查。
+ *
+ * 这是**模板级**门槛。通过之后逐个候选还要再数一次（候选级门槛）：票数不足
+ * k 的候选不发布名字，只并入该格子的 `其他` 桶，见 buildTemplateStatsSql。
  */
 async function countContributors(env: Env, templateId: string): Promise<number> {
     const row = await env.DB.prepare(
@@ -343,19 +356,27 @@ async function countContributors(env: Env, templateId: string): Promise<number> 
     return Number(row?.contributors ?? 0)
 }
 
-/** 写回 v2 快照：读端（本文件 + 快照 Worker）只认带版本号的格式 */
+/**
+ * 写回快照：读端（本文件 + 快照 Worker）只认带版本号的格式。
+ *
+ * 走共用的条件 UPSERT（`STATS_SNAPSHOT_UPSERT_SQL`）：快照 Worker 可能「更早开始
+ * 计算、更晚落库」，没有版本比较时它会把这里刚算好的新结果盖掉（backlog P2）。
+ */
 async function writeStatsSnapshot(
     env: Env,
     templateId: string,
     data: StatsPublication,
+    /**
+     * 本次重算**读完聚合数据的那一刻**（不是请求开始、也不是编码时刻）。
+     * 见 `updateStats` 里的长注释：取样点必须在聚合返回之后。
+     */
+    readAt: number,
 ): Promise<void> {
-    await env.DB.prepare(
-        `INSERT OR REPLACE INTO statistics_cache (template_id, period, data, updated_at) VALUES (?, ?, ?, ?)`
-    )
+    await env.DB.prepare(STATS_SNAPSHOT_UPSERT_SQL)
         .bind(
             templateId,
             STATS_PERIOD,
-            JSON.stringify(encodeStatsSnapshot(data)),
+            JSON.stringify(encodeStatsSnapshot(data, readAt)),
             Math.floor(Date.now() / 1000),
         )
         .run()
@@ -363,6 +384,12 @@ async function writeStatsSnapshot(
 
 // The Heavy Lifter
 async function updateStats(env: Env, templateId: string): Promise<StatsPublication> {
+    // `computedAt` 取的是**读完聚合数据的那一刻**（`readAt`），不是请求开始、也不是编码时刻：
+    //   - 取「编码时刻」→ 「先开始、后算完」的慢批次会以更大时间戳覆盖更新的结果；
+    //   - 取「请求开始时刻」→ 请求若在「开始 → 执行聚合」之间被拖慢（冷启动、D1 排队），
+    //     它会读到**更新**的数据却带**更旧**的时间戳，结果被拒绝、库里留下更旧的计数。
+    // 所以取样点必须紧贴聚合返回；名字也叫 `readAt`，别再叫 startedAt（会误导）。
+
     // 0) 发布门槛：独立贡献者不足的模板不聚合、只写抑制快照。
     //    放在最前面，既避免从精确票数反推出个人选择，也省掉一次重聚合。
     const contributors = await countContributors(env, templateId)
@@ -375,50 +402,34 @@ async function updateStats(env: Env, templateId: string): Promise<StatsPublicati
 
     // Only 'total' (all) is supported now per user request
     // No time filter needed for 'all'
+    //
+    // 聚合 + 候选级抑制都在这一条 SQL 里（与快照 Worker 共用，见
+    // shared/stats-publish.ts 的 buildTemplateStatsSql）：
+    //   票数不足 k 的候选已经被合并成该格子的一个 `其他` 行，且排在最后。
+    const { results } = await env.DB.prepare(buildTemplateStatsSql())
+        .bind(templateId)
+        .all<StatsRow>()
+    // 聚合已经读完（这一刻看到的才是「这份结果基于的数据」）
+    const readAt = Date.now()
 
-    const sql = `
-    SELECT 
-        i.slot_label, 
-        i.character_name, 
-        i.bangumi_id, 
-        i.img_url,
-        COUNT(DISTINCT s.user_hash) as vote_count
-    FROM save_items i
-    JOIN saves s ON i.save_id = s.id
-    WHERE s.template_id = ?
-      -- 只算当前哈希版本：旧版本行可能是同一个人（见 countContributors）。
-      AND ${STATS_HASH_VERSION_PREDICATE}
-      -- 只有能对应到 Bangumi 实体的条目才进公开榜单：
-      -- 匿名写入时 character_name 来自客户端，没有 id 的纯文本条目
-      -- 在旧逻辑里会直接成为一个候选，可以凭空刷榜。
-      AND i.bangumi_id IS NOT NULL AND i.bangumi_id > 0
-    GROUP BY i.slot_label, i.character_name
-    HAVING vote_count > 0
-    ORDER BY i.slot_label, vote_count DESC
-  `
-
-    const { results } = await env.DB.prepare(sql).bind(templateId).all<StatsRow>()
-
-    // Process results in JS to group by slot
+    // 只按格子分组，不再做任何抑制判断
     const statsBySlot: StatsBySlot = {}
 
     for (const row of results) {
-        const label = row.slot_label
+        const label = row.slot
         if (!statsBySlot[label]) statsBySlot[label] = []
-
-        // Limit to Top 50 per slot
-        if (statsBySlot[label].length < 50) {
-            statsBySlot[label].push({
-                name: row.character_name,
-                id: row.bangumi_id,
-                image: row.img_url,
-                count: row.vote_count
-            })
-        }
+        statsBySlot[label].push({
+            name: row.cname,
+            id: row.bid,
+            image: row.img,
+            count: row.votes,
+            // 显式标记，前端据此把桶当汇总行而不是第 N 名（见 shared/stats-publish.ts）
+            ...(Number(row.is_other) === 1 ? { other: true as const } : {}),
+        })
     }
 
-    // Write back to cache (v2 快照；读端只认带版本号的格式)
-    await writeStatsSnapshot(env, templateId, statsBySlot)
+    // Write back to cache (带版本号的快照；读端只认当前版本的格式)
+    await writeStatsSnapshot(env, templateId, statsBySlot, readAt)
 
     return statsBySlot
 }

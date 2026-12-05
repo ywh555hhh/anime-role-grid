@@ -33,6 +33,7 @@
 - **隐私保护**: 
   - 本地优先：填坑进度自动保存在浏览器。
   - 匿名统计：仅收集匿名化的基础数据用于生成“热门模版”，绝无个人隐私追踪。
+  - 抑制门槛：模板级 **和** 候选级都要求至少 3 个独立贡献者（k≥3），不足的候选只计入格子的 `其他` 合计；全站热榜用同一条 k 口径（见下方「统计抑制口径」）。
 
 ## 🚀 快速开始
 
@@ -64,6 +65,7 @@ npm run dev
 # 3. 类型检查 / 静态检查（build 会顺带跑类型检查，想看单点结果用这两个）
 npm run typecheck   # vue-tsc -b，项目引用覆盖 src/ 与 tests/
 npm run lint        # oxlint，扫 src functions shared workers scripts tests 与根配置
+npm run check       # schema.sql 与 migrations/ 的最终结构必须一致（改迁移必跑）
 ```
 
 #### 本地环境变量（`.dev.vars` / `.env`）
@@ -86,7 +88,16 @@ cp .env.example .env
 | `.env` | 只有 `scripts/probe-search.ts`（`import 'dotenv/config'`） | `VITE_BANGUMI_ACCESS_TOKEN`、`VITE_BANGUMI_USER_AGENT` |
 
 - **`PRIVACY_SALT` 必填**：`/api/save` 与 `/api/template/create` 用它加盐哈希 IP，用作匿名统计的去重键。缺失时这两条写入直接 `500` 拒绝（不提供硬编码兜底盐——固定盐等于把 IPv4 哈希变成可穷举）。换盐等于换一套哈希，历史行无法再与新行关联。
-- **哈希版本（`saves.hash_version`）**：统计的贡献者门槛只聚合 `hash_version = 2` 的存档。2026-12 之前写入的行沿用旧摘要（`ip + salt`，随后改为带用途前缀 `oshigrid:ip:save`），同一个 IP 升级前后是两个不同的 `user_hash`；把两套混进 `COUNT(DISTINCT …)` 会把一个人算成两个贡献者，让真实只有 2 人的模板凑满 k=3 被发布。历史行与新哈希无法区分（都是 64 位十六进制），因此统一记为版本 1 并**显式排除**，不重算、不合并：老模板要等 3 个新版本贡献者才恢复发布，这是安全的一侧。换盐/换摘要算法时把 `shared/stats-publish.ts` 的 `SAVE_HASH_VERSION` +1，旧快照会因版本号不匹配自动重算。
+- **哈希版本（`saves.hash_version`）**：统计的贡献者门槛只聚合 `hash_version = 2` 的存档。2026-12 之前写入的行沿用旧摘要（`ip + salt`，随后改为带用途前缀 `oshigrid:ip:save`），同一个 IP 升级前后是两个不同的 `user_hash`；把两套混进 `COUNT(DISTINCT …)` 会把一个人算成两个贡献者，让真实只有 2 人的模板凑满 k=3 被发布。历史行与新哈希无法区分（都是 64 位十六进制），因此统一记为版本 1 并**显式排除**，不重算、不合并：老模板要等 3 个新版本贡献者才恢复发布，这是安全的一侧。换盐/换摘要算法时把 `shared/stats-publish.ts` 的 `SAVE_HASH_VERSION` +1，**同时**把 `STATS_SNAPSHOT_VERSION` 与 `TRENDING_SNAPSHOT_VERSION` 各 +1 —— 快照、边缘缓存键与浏览器 URL 只认**发布版本**，哈希版本变了不会自动失效旧快照。
+- **统计抑制口径（k-匿名，k=3，两层）**：`/api/stats` 与快照 Worker 共用同一条聚合 SQL（`shared/stats-publish.ts` 的 `buildTemplateStatsSql`），所以不存在「一边按候选抑制、一边按模板发布」。
+  - **模板级**：独立贡献者少于 3 人 → 整张表不发布，只返回 `{ suppressed: true, minContributors: 3 }`。
+  - **候选级**：通过模板门槛后，逐个候选数它的独立贡献者；不足 3 人的候选不出现名字、不出现自己的票数，按格子合并成一个 `其他` 桶（该行带显式 `other: true` 标记，前端据此把它当汇总行、不当名次也不当分母）。`其他` 只在「并入的票数合计 ≥ 3 **且桶内独立贡献者 ≥ 3**」时出现（一个人在同一格里投多个候选不能把桶凑过门槛，否则同样等于把「这张卡只有 1 个人投」讲出来），只报合计、不报有几个候选；排序仍按票数降序，`其他` 固定在最后。
+  - **候选的键是 Bangumi 实体**（`slot_label + item_category + bangumi_id`），不是客户端传来的 `character_name`：按名字分组时，两个不同 id 的同名实体（2 票 + 1 票）会被并成 3 票，那个只有 1 人的实体连它的 id 一起被发布，抑制当场失效；反过来同一个 id 换了写法会被拆开、各自不足 3 人而被过度抑制。名字/图片取组内 `MAX(...)`（服务端没有可信元数据可查，那是 backlog 的 A 方案）。
+  - **已接受的残余（2026-12-05 拍板不做抗差分推断）**：桶只报合计，`其他: N` 会暴露「桶内存在单人候选」这一事实；相邻快照的精确计数会暴露公开候选的净增量。二者经评估**接受**：都推不出投票者与具体选择的对应关系。（`其他: 3` 最强只能推出「3 个独立用户各投了不同候选」；净增量的前提是候选已公开，而公开候选本来就公开；收紧的代价是拿 24h 榜的时效性换一个很弱的保护。）
+  - `其他` 的 `count` 是**票数合计**，不是人数（同一个人投同一格里的多个候选会被逐候选计入）；「合计 3」不等于「3 个人」。相邻快照的这个数会变，所以**不承诺抗差分推断**——只承诺「不出现候选名字/id/图片」与「不报合并了几个候选」。取值理由与量化见 [`docs/CANDIDATE-BUCKET-RISK.md`](./docs/CANDIDATE-BUCKET-RISK.md)。
+  - 为什么要候选级：`bangumi_id` / `character_name` 全由客户端提供，不做真实性校验。只按模板抑制的话，知道目标投了哪个模板的人用 2 个 IP 各提交一份带假 id 的存档就能把 3 人门槛填满，再用「总数 − 自己的假票」反推出目标的确切选择；按候选抑制后，假票指向的候选同样只有 1~2 个独立贡献者，一样进不了榜。
+  - 快照版本 4 起按这个口径写入；v3 及更早的快照（可能存着 1~2 票的候选）按版本号不匹配全部失效重算，不等 26 小时 TTL。前端请求也带 `v=<快照版本>`（`src/types.ts` 的 `STATS_API_VERSION`，有测试守着与服务端同号），这样换口径时浏览器缓存键也跟着换，不会在 300 秒内继续用旧响应。
+  - **全站热榜（`/api/trending`）用同一条 k 口径，只是聚合维度不同**：热榜没有模板维度，所以逐候选数独立贡献者，不足 3 人的候选不进榜（不出现名字与自己的票数），按周期合并成一条 `其他`（`id`/`image` 为 `null`，`count` 是合计，只在合计 ≥ 3 且桶内独立贡献者 ≥ 3 时出现、固定排最后、不报合并了几个候选）。三个周期（24h / week / all）一律同一规则；某个周期的榜因此只剩 `其他` 一条也算正常（那是数据的真实状态）。快照键与边缘缓存键都带 `TRENDING_SNAPSHOT_VERSION`，旧快照不再被读到 —— 注意部署顺序与统计相反：热榜要**先跑 Worker**（写新键）再上读取端，否则会短暂返回空榜（`200` + `[]`，不是 500）。热榜的贡献者同样**只算当前哈希版本**（`hash_version = 2`）：切换后旧行全部不计，在攒到 3 个新版本贡献者之前热榜会很小甚至为空 —— 这是与统计一致的取舍，不是故障。
 - **`BANGUMI_TOKEN` 可选**：`/api/search` 转发到 Bangumi 时带上的令牌；留空则走匿名额度，更容易被限流（429）。申请入口：bangumi.tv → 设置 → 个人令牌。
 - **`.env` 里的 `VITE_*` 是旧命名的遗留**：前端只调 `/api/search`，bundle 已不再读 `import.meta.env`，所以不建 `.env` 也能正常 `npm run dev` / `npm run build`；只有跑 `npx tsx scripts/probe-search.ts` 时才用得上（脚本按 `BANGUMI_TOKEN` → `VITE_BANGUMI_ACCESS_TOKEN` 取 token，两个文件都可以用 `export` 方式喂给它）。
 - 只跑 `npm run dev`（纯 vite）时 `/api/*` 由 `vite.config.ts` 代理到线上 `https://oshigrid.me`，本地 Functions 与 `.dev.vars` 都不参与；要改后端请用 `npm run dev:full`。
@@ -136,6 +147,11 @@ cp .env.example .env
 ## 📚 文档
 
 详细的开发文档、技术方案和运营报告请查阅：[Documentation](./docs/README.md)
+
+**复核 / 上线前必读**：[复核指引](./docs/REVIEW-GUIDE.md)（30 分钟判断能不能合） ·
+[上线顺序（快照格式版本变更）](./docs/DEPLOY-ORDER.md) —— 统计快照
+`STATS_SNAPSHOT_VERSION` 与热榜快照 `TRENDING_SNAPSHOT_VERSION` 的部署方向**相反**
+（统计 Pages 先、热榜 Worker 先），弄反会分别导致「1~2 票候选重新泄露」和「榜变空」。
 
 ## 🔎 手工探针
 

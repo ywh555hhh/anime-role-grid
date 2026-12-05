@@ -74,12 +74,18 @@ const flush = async () => {
     pending.length = 0
 }
 
+/**
+ * 聚合 SQL 返回的行（列名见 shared/stats-publish.ts 的 `buildTemplateStatsSql`）。
+ *
+ * 行已经是最终的可发布集合：票数不足 k 的候选已被 SQL 合并成该格子的 `其他`
+ * 行，这里只做分组，读端不再有任何抑制判断。
+ */
 interface StatsRow {
-    slot_label: string
-    character_name: string
-    bangumi_id: number | null
-    img_url: string | null
-    vote_count: number
+    slot: string
+    cname: string
+    bid: number | null
+    img: string | null
+    votes: number
 }
 
 interface DbOptions {
@@ -118,9 +124,7 @@ function makeEnv(options: DbOptions = {}): { env: { DB: unknown }; calls: DbCall
                                 // 与真实 SQL 的发布规则一致：没有 bangumi_id 的条目不上榜
                                 return {
                                     results: (options.rows ?? []).filter(
-                                        (row) =>
-                                            typeof row.bangumi_id === 'number' &&
-                                            row.bangumi_id > 0,
+                                        (row) => typeof row.bid === 'number' && row.bid > 0,
                                     ),
                                 }
                             }
@@ -156,7 +160,8 @@ const snapshotOf = (payload: unknown, updatedAt = Math.floor(Date.now() / 1000))
 })
 
 const writes = (calls: DbCall[]) =>
-    calls.filter((c) => /INSERT OR REPLACE INTO statistics_cache/i.test(c.sql))
+    // 写入是条件 UPSERT（`INSERT … ON CONFLICT DO UPDATE`），不再是 INSERT OR REPLACE
+    calls.filter((c) => /INSERT INTO statistics_cache/i.test(c.sql))
 
 beforeEach(async () => {
     await flush()
@@ -195,11 +200,11 @@ describe('/api/stats 低票数抑制', () => {
             contributors: STATS_MIN_CONTRIBUTORS,
             rows: [
                 {
-                    slot_label: '本命',
-                    character_name: '角色 A',
-                    bangumi_id: 42,
-                    img_url: null,
-                    vote_count: STATS_MIN_CONTRIBUTORS,
+                    slot: '本命',
+                    cname: '角色 A',
+                    bid: 42,
+                    img: null,
+                    votes: STATS_MIN_CONTRIBUTORS,
                 },
             ],
         })
@@ -229,11 +234,11 @@ describe('/api/stats 低票数抑制', () => {
             contributors: STATS_MIN_CONTRIBUTORS,
             rows: [
                 {
-                    slot_label: '本命',
-                    character_name: '角色 A',
-                    bangumi_id: 42,
-                    img_url: null,
-                    vote_count: STATS_MIN_CONTRIBUTORS,
+                    slot: '本命',
+                    cname: '角色 A',
+                    bid: 42,
+                    img: null,
+                    votes: STATS_MIN_CONTRIBUTORS,
                 },
             ],
         })
@@ -280,11 +285,11 @@ describe('/api/stats 低票数抑制', () => {
             contributors: STATS_MIN_CONTRIBUTORS,
             rows: [
                 {
-                    slot_label: '本命',
-                    character_name: '角色 B',
-                    bangumi_id: 7,
-                    img_url: null,
-                    vote_count: STATS_MIN_CONTRIBUTORS,
+                    slot: '本命',
+                    cname: '角色 B',
+                    bid: 7,
+                    img: null,
+                    votes: STATS_MIN_CONTRIBUTORS,
                 },
             ],
         })
