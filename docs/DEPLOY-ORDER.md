@@ -337,6 +337,31 @@ npx wrangler d1 execute anime-grid-db --remote --json --command \
   "SELECT SUM(c) AS total, MAX(c) AS max_per_template, COUNT(*) AS templates FROM (SELECT template_id, COUNT(*) AS c FROM (SELECT DISTINCT s.template_id AS template_id, i.slot_label, i.item_category, i.bangumi_id, s.user_hash FROM save_items i JOIN saves s ON i.save_id = s.id WHERE i.bangumi_id IS NOT NULL AND i.bangumi_id > 0) GROUP BY template_id)"
 ```
 
+### 4.5.8 修法 A 的残余（第三轮复核报的 3 条，冻结期未改）
+
+A 把「编码时刻」换成「开始时刻」，修掉了「先开始、后算完」的那一半；复核用真实读端 +
+内存 SQLite 又找出三条，都属于**同一类：取样时刻离「真正读数据」还差一步**。
+
+1. **[P2] 开始时刻 ≠ 聚合读取时刻。** `startedAt` 在 `updateStats()` 入口取，而聚合 SQL
+   在其后才发。若某请求在「取时刻 → 执行聚合」之间被拖慢（冷启动、D1 排队），它会读到
+   **更新**的数据却带着**更旧**的时间戳 → 它的结果被拒绝，库里留下另一个请求更旧的计数。
+   方向上是「更保守」（票数更少、更容易 suppressed），不泄露、但会少显示。
+   修法：把取样点移到**聚合查询返回之后**（或让聚合 SQL 在同一次读取里返回一个单调的
+   数据版本，由 UPSERT 比较它 —— 即修法 B）。
+2. **[P2] Worker 的抑制判断取在枚举时，时间戳取在批次开始时。** 第 N 个模板在枚举时只有
+   2 人（判定 suppressed），等批次期间涨到 3 人、读端先写好榜单，Worker 随后用更大的
+   `computedAt` 把旧的 `suppressed` 写回去（并把 `updated_at` 写回更早的时间）。
+   修法：**Worker 干脆不写抑制快照**（读端本来就不写，抑制随时可能解除），或时间戳取样
+   放在 `computeTemplateStats()` 返回之后。
+3. **[P3] 合法 JSON 的坏行仍会挡住自愈。** `json_valid` 只挡非法 JSON；`slots: []` 的 v4 行、
+   带大时间戳的非当前版本行，读端会拒绝，但它们的 `computedAt` 参与比较 → 重算写回更新
+   0 行，后续请求一直重算。修法：`json_extract` 前再校验 `$.v = STATS_SNAPSHOT_VERSION`、
+   `json_type($.computedAt) = 'integer'`，否则按 0 处理。
+
+> 三条都不改变「当前结果比修前更安全」这个判断（错的方向都是「显示更少」），所以**没有在
+> 冻结期改码**。下次允许动写入路径时按 1 → 2 → 3 的顺序修；1 修好后建议直接升级到修法 B
+> （数据版本令牌），能把「取样时刻」这一类问题一次消掉。
+
 ### 4.5.4 结论
 
 > **已知边界，写进 README 即可，不需要在上线前再修。**
