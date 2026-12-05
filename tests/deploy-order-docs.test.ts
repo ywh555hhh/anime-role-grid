@@ -51,6 +51,14 @@ describe('上线顺序文档', () => {
         expect(doc).toMatch(/模板级/)
     })
 
+    it('产品结论三选项 + 建议都在（Wayne 要拍的那条）', () => {
+        expect(doc).toContain('几乎看不到统计')
+        expect(doc).toContain('0.2%')
+        expect(doc).toContain('降 k 到 2')
+        expect(doc).toContain('稳定匿名身份')
+        expect(doc).toContain('建议')
+    })
+
     it('顶部有「上线前必须由人确认的 4 条」，且四条都在', () => {
         const top = doc.slice(0, doc.indexOf('## 0. 这次变了什么'))
         expect(top).toContain('上线前必须由人确认的 4 条')
