@@ -212,6 +212,35 @@ function computedAtOf(data: string): number {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
+/** 复用同一个 sqlite 句柄，只把 `all()`（聚合查询）拖慢 `delayMs` */
+function makeSlowDb(sqlite: DatabaseSync, delayMs: number): unknown {
+    return {
+        prepare(sql: string) {
+            let binds: unknown[] = []
+            return {
+                bind(...values: unknown[]) {
+                    binds = values
+                    return this
+                },
+                async first() {
+                    return sqlite.prepare(sql).get(...(binds as never[])) ?? null
+                },
+                async all() {
+                    await sleep(delayMs)
+                    return { results: sqlite.prepare(sql).all(...(binds as never[])) }
+                },
+                async run() {
+                    sqlite.prepare(sql).run(...(binds as never[]))
+                    return { success: true }
+                },
+            }
+        },
+        async batch(statements: Array<{ run: () => Promise<unknown> }>) {
+            for (const statement of statements) await statement.run()
+        },
+    }
+}
+
 beforeEach(() => {
     cacheStore.clear()
 })
@@ -343,25 +372,31 @@ describe('一个快照行、两个写入方', () => {
     })
 
     /**
-     * 已知边界（4.5.5）：`computedAt` 是**编码时刻**，不是「基于哪版输入」。
-     * 慢计算交错会丢新结果：Worker 先开始（读到 D1）、读端后开始（读到 D2）、
-     * 读端先写完，Worker 很久以后才按 D1 算完并写入 —— 因为它的 computedAt 更晚，
-     * 条件 UPSERT 放行，库里的结果**回退**到 D1。
+     * 慢计算交错（4.5.5）。`computedAt` 取**重算开始时刻**（修法 A，已实施）之后：
      *
-     * 用 `it.fails` 标注：断言「基于 D2 的结果必须保留」，现在会失败（这就是 bug）。
-     * 修法 A（`computedAt` 改用重算**开始**时刻）落地后这条会变绿，届时把 `it.fails`
-     * 去掉即可 —— 详见 docs/DEPLOY-ORDER.md 的 4.5.5。
+     *   T1  Worker 开始重算（读到 D1）        → computedAt = T1
+     *   T2  读端开始重算（读到 D2 ⊃ D1）      → computedAt = T2 > T1
+     *   T2.5 读端先算完并写入（基于 D2）
+     *   T3  Worker 才按 D1 算完并写入 → 它的 T1 < T2 → **被拒绝**，库里仍是 D2
+     *
+     * 这条用例以前用 `it.fails` 标注（当时 `computedAt` 是编码时刻，慢批次会赢）；
+     * 修法 A 落地后它必须真绿 —— 如果谁把取时刻的位置改回「编码时」或实现里传错参数，
+     * 它会立刻变红。
      */
-    it.fails('已知边界：慢计算交错 —— 更旧数据的结果因编码更晚而覆盖更新的结果', async () => {
+    it('慢计算交错：先开始、后算完的旧结果不能覆盖更新的结果（修法 A）', async () => {
         const { sqlite, db } = makeD1()
         seedD1(sqlite)
 
-        // 1) Worker「先开始」：读到 D1 并算出结果（这里用真实 handler 算，取它的 slots）
+        // T1：Worker 开始（读到 D1）
+        const workerStartedAt = Date.now() - 60_000
+
+        // 用真实 handler 拿到「基于 D1」的结果
         cacheStore.clear()
         await readViaApi(db)
         const slotsFromD1 = decodeStatsSnapshot(JSON.parse(storedRow(sqlite).data)) as StatsPublication
 
-        // 2) 数据推进到 D2；读端「后开始」：算出基于 D2 的结果
+        // T2：数据推进到 D2，读端开始（晚于 Worker）
+        const readerStartedAt = Date.now() - 30_000
         evolveToD2(sqlite)
         sqlite.prepare('DELETE FROM statistics_cache').run()
         cacheStore.clear()
@@ -369,32 +404,46 @@ describe('一个快照行、两个写入方', () => {
         const slotsFromD2 = decodeStatsSnapshot(JSON.parse(storedRow(sqlite).data)) as StatsPublication
         expect(slotsFromD2).not.toEqual(slotsFromD1)
 
-        // 用「比当前行更新」的编码时刻，模拟两个计算各自的完成时刻
-        const readerFinishedAt = Date.now() + 10_000
-        const workerFinishedAt = readerFinishedAt + 5_000
-
-        // 3) 读端（基于 D2）先落库
+        // T2.5：读端先写完（基于 D2，computedAt = T2）
         sqlite
             .prepare(STATS_SNAPSHOT_UPSERT_SQL)
             .run(
                 TEMPLATE,
                 'all',
-                JSON.stringify(encodeStatsSnapshot(slotsFromD2, readerFinishedAt)),
-                readerFinishedAt,
+                JSON.stringify(encodeStatsSnapshot(slotsFromD2, readerStartedAt)),
+                Math.floor(readerStartedAt / 1000),
             )
 
-        // 4) Worker（基于 D1）**慢算完**，晚落库 → computedAt 更大，条件 UPSERT 放行
+        // T3：Worker 才落库（基于 D1，computedAt = T1 < T2）→ 必须被拒绝
         sqlite
             .prepare(STATS_SNAPSHOT_UPSERT_SQL)
             .run(
                 TEMPLATE,
                 'all',
-                JSON.stringify(encodeStatsSnapshot(slotsFromD1, workerFinishedAt)),
-                workerFinishedAt,
+                JSON.stringify(encodeStatsSnapshot(slotsFromD1, workerStartedAt)),
+                Math.floor(workerStartedAt / 1000),
             )
 
-        // 正确行为：库里必须是「基于更新数据（D2）」的那份；当前会被 D1 覆盖 → 失败
+        // 库里必须是「基于更新数据（D2）」的那份
         expect(decodeStatsSnapshot(JSON.parse(storedRow(sqlite).data))).toEqual(slotsFromD2)
+    })
+
+    it('真：慢查询下 `computedAt` 仍是「开始时刻」而不是「编码时刻」（修法 A 的直接守卫）', async () => {
+        const { sqlite } = makeD1()
+        seedD1(sqlite)
+
+        // 让聚合查询慢 80ms：编码时刻会在请求进入 ~80ms 之后，开始时刻则不会。
+        const slow = makeSlowDb(sqlite, 80)
+
+        const before = Date.now()
+        cacheStore.clear()
+        await readViaApi(slow)
+        const after = Date.now()
+        expect(after - before).toBeGreaterThanOrEqual(80)
+
+        const written = computedAtOf(storedRow(sqlite).data)
+        // 若退回「编码时刻」，written ≈ after（≥ before+80）；这里要求它贴近开始时刻。
+        expect(written - before).toBeLessThan(50)
     })
 
     it('更新的结果晚落库 → 正常覆盖（不是一律拒绝）', async () => {

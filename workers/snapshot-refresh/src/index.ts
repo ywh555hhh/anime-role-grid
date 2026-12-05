@@ -380,6 +380,10 @@ async function refreshStats(
 
     for (let i = 0; i < templates.length; i += STATS_CONCURRENCY) {
         const chunk = templates.slice(i, i + STATS_CONCURRENCY);
+        // 每个模板的「开始重算时刻」= `computedAt`（不是编码时刻）。
+        // `saves` 只追加，后开始一定看到不旧的数据，所以它是「基于哪版输入」的代理；
+        // 取编码时刻会让「先开始、晚算完」的慢批次覆盖更新的结果。
+        const startedAtPerTemplate = chunk.map(() => Date.now());
         const computed = await Promise.all(
             chunk.map((t) =>
                 shouldSuppressStats(t.contributors)
@@ -404,7 +408,7 @@ async function refreshStats(
                     .bind(
                         target.template_id,
                         'all',
-                        JSON.stringify(encodeStatsSnapshot(payload)),
+                        JSON.stringify(encodeStatsSnapshot(payload, startedAtPerTemplate[j])),
                         now,
                     ),
             );

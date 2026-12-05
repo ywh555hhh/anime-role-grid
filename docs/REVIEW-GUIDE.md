@@ -47,10 +47,11 @@ npm run lint              # 只应有既有 warning，不应有新增
 2. 旧版本行（没有 `computedAt`）被当作 `0`，**任何**新写入都能覆盖它 —— 否则升级后现有快照永远写不进去；
 3. 它**不需要迁移**：字段在 JSON 里，`statistics_cache` 表没变（`schema.sql` 未改）。
 
-⚠️ 已知边界（**不用你修**，但你要知道它没解决全部问题）：`computedAt` 是**编码时刻**，
-不是「基于哪版输入」。慢计算交错仍可能让旧结果覆盖新结果 —— 见 §3 第 4 条与
-`docs/DEPLOY-ORDER.md` 4.5.5；用例 `tests/stats-snapshot-write-ordering.test.ts` 里那条
-`it.fails` 就是钉它的。
+要验的第二组（修法 A，2026-12-05 已实施）：`computedAt` 取的是**重算开始时刻**
+（读端 `updateStats()` 入口 / Worker 每模板循环开始），不是编码时刻 —— 因为
+「`saves` 只追加 ⇒ 后开始一定看到不旧的数据」。守卫：`tests/stats-snapshot-write-ordering.test.ts`
+的「慢计算交错」与「慢查询下 computedAt 贴近开始时刻」两条；把 `encodeStatsSnapshot(data)`
+改回不带时刻，后者立刻红。**时钟偏差是这套机制的唯一外部假设**（`docs/DEPLOY-ORDER.md` 4.5.5）。
 
 ### ③ 前端缓存版本 —— `src/types.ts:STATS_API_VERSION` + `src/services/api.ts`
 
@@ -85,6 +86,16 @@ npm run lint              # 只应有既有 warning，不应有新增
 6. 分享卡 / `id` 长度相关：本 PR **没碰**。
 
 ---
+
+## 3.5 上线前必须由人确认的 4 条（签字项）
+
+在 `docs/DEPLOY-ORDER.md` **顶部**，四项都是「代价能否接受」的选择题，复核时**不需要你判断**，
+但请确认它们仍然在（被删掉就意味着有人绕过了签字流程）：
+
+1. 接受存量模板统计全部 suppressed（短期统计侧无可见效果，真正生效的是热榜）
+2. 接受 yes/no 预言机风险（已知目标 + 2 IP），本轮不修
+3. D1 `rows_read` 阈值 17.7% / 34.2% → 停发转人工
+4. 回滚禁则：Pages 可不修数据回滚；**禁止单独回滚 Worker**
 
 ## 4. 上线顺序（如果这次要合并发布）
 

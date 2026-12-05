@@ -366,12 +366,14 @@ async function writeStatsSnapshot(
     env: Env,
     templateId: string,
     data: StatsPublication,
+    /** 本次重算**开始**的时刻（不是编码时刻），见 `updateStats` 的注释 */
+    computedAt: number,
 ): Promise<void> {
     await env.DB.prepare(STATS_SNAPSHOT_UPSERT_SQL)
         .bind(
             templateId,
             STATS_PERIOD,
-            JSON.stringify(encodeStatsSnapshot(data)),
+            JSON.stringify(encodeStatsSnapshot(data, computedAt)),
             Math.floor(Date.now() / 1000),
         )
         .run()
@@ -379,6 +381,12 @@ async function writeStatsSnapshot(
 
 // The Heavy Lifter
 async function updateStats(env: Env, templateId: string): Promise<StatsPublication> {
+    // `computedAt` 必须取「开始重算的时刻」，不是「编码时刻」：
+    // 我们要挡的是「这份结果基于旧数据」，而 `saves` 只追加 —— 后开始的重算一定看到
+    // 不比先开始的旧的数据，所以「开始时刻」是「基于哪版输入」的正确代理。
+    // 取编码时刻时，慢计算交错（先开始、晚算完）会以更大的时间戳覆盖更新的结果。
+    const startedAt = Date.now()
+
     // 0) 发布门槛：独立贡献者不足的模板不聚合、只写抑制快照。
     //    放在最前面，既避免从精确票数反推出个人选择，也省掉一次重聚合。
     const contributors = await countContributors(env, templateId)
@@ -416,7 +424,7 @@ async function updateStats(env: Env, templateId: string): Promise<StatsPublicati
     }
 
     // Write back to cache (带版本号的快照；读端只认当前版本的格式)
-    await writeStatsSnapshot(env, templateId, statsBySlot)
+    await writeStatsSnapshot(env, templateId, statsBySlot, startedAt)
 
     return statsBySlot
 }
