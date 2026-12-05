@@ -1012,10 +1012,18 @@ const stateSummary = computed(() => ({
 
     <!-- ===== PART 2 · 预览区 = 操作区（层级行） ===== -->
     <main class="flex-1 min-h-0 overflow-y-auto p-2 flex flex-col gap-2" data-block="preview" style="overscroll-behavior: none;">
+      <!--
+        `shrink-0`：层级行的高度由内容决定（色板 20 + 间距 4 + 三件套 40 = 64 内容高，
+        加上下 1px 边框 = 66），`min-height: 64px` 只是下限。原来的行是默认的
+        `flex-shrink: 1`，当预览区装不下（8 层以上、或展开导出设置 + 看状态）时，
+        flex 会先把每一行从 66 压到 64 —— 内容盒 64 → 62，物品区的 8px 上下内边距
+        被压成 6/6 而 overflow-hidden 再吃掉 1px，编辑态里 24×20 的色板被压成 24×18
+        （三件套因 min-height:40 顶住不缩）。行高因此随「装不装得下」在 64/66 之间跳。
+        行该多高由内容说了算，装不下就让预览区滚 —— 和正常态一模一样。 -->
       <div
         v-for="(tier, ti) in tiers"
         :key="tier.key"
-        class="flex rounded-lg overflow-hidden border border-gray-200 bg-white"
+        class="shrink-0 flex rounded-lg overflow-hidden border border-gray-200 bg-white"
         :class="flashTier === tier.key ? 'ring-4 ring-primary/40 shadow-lg' : ''"
         style="min-height: 64px;"
       >
