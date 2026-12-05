@@ -1126,8 +1126,12 @@ const stateSummary = computed(() => ({
           环改画在内侧后四边都在控件自己的盒子里，裁不到；宽度 2px、颜色 primary/50、圆角、
           尺寸、行高、间距**一个都没变** —— 这是唯一不改几何的修法（把行撑高会动布局，
           那属于另一个决定）。
+
+          `pr-2`（8px）与物品区的 `px-2`（8px）对称：✕ 距控制列右边缘、＋ 距物品区左边缘
+          都是 8px（原来是 `pr-1`，左侧 8 / 右侧 4，同一行两条边差一档）。代价是控制列
+          132 → 136、物品区 164 → 160 —— 一行少看到的是一条 48px 物品位的 4px。
         -->
-        <div v-if="editMode" class="shrink-0 flex flex-col items-center justify-center gap-1 pr-1" data-role="tier-editor">
+        <div v-if="editMode" class="shrink-0 flex flex-col items-center justify-center gap-1 pr-2" data-role="tier-editor">
           <input
             type="color"
             :value="tier.color"
