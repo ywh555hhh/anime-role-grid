@@ -251,6 +251,21 @@ const headerMode = ref<'full' | 'compact'>(prefs?.headerMode ?? 'compact')
 const flashTier = ref<number | null>(null)
 
 /**
+ * 首次进入的一次性引导。
+ *
+ * 原型提示条那句话（「点任意层里的虚线 ＋ → …」）原来常驻在页面最后一条横条上 ——
+ * 它只在第一次有用，之后每次进页面都在讲同一件事。现在只显示一次：
+ * 点关闭就写一个标记，之后永不再现（backlog「整页是否只留 1 处引导」的拍板结论）。
+ * 标记写不进去（无痕 / 配额满）只会让下次再显示一遍，不影响任何功能。
+ */
+const isSeenShape = (v: unknown): v is true => v === true
+const hintSeen = ref(loadStored<true>(STORE_KEYS.firstRunHint, isSeenShape) === true)
+function dismissHint() {
+    hintSeen.value = true
+    saveStored(STORE_KEYS.firstRunHint, true)
+}
+
+/**
  * 轻量提示。
  *
  * 刻意不用 window.alert：它会**阻塞整个页面**（连 CDP 的输入事件都发不进去），
@@ -1238,12 +1253,17 @@ const stateSummary = computed(() => ({
     </div>
 
     <!-- ===== PART 4 · 原型提示条 ===== -->
+    <!-- 引导只出现一次：`hintSeen` 标记写进 localStorage（STORE_KEYS.firstRunHint）后永不再现。
+         横条本身留着 —— 右边的「头部:完整/紧凑」是原型开关，不是引导，关掉引导不该顺带关掉它。 -->
     <div class="shrink-0 bg-gray-900 px-2 py-1 hg-shell" data-block="tipbar">
       <div class="flex items-center gap-2">
-        <p class="text-[10px] text-gray-300 leading-tight flex-1">
-          点任意层里的 <span class="text-primary font-bold">虚线 ＋</span> → 弹框搜索/筛选/排序 → 多选 → 「添加」
-        </p>
-        <button class="text-[10px] font-bold rounded px-2 py-1 min-h-10 flex items-center justify-center bg-white/10 text-gray-300 shrink-0 hg-ctl hover:bg-white/20 hover:text-white" @click="headerMode = headerMode === 'full' ? 'compact' : 'full'">
+        <template v-if="!hintSeen">
+          <p class="text-[10px] text-gray-300 leading-tight flex-1">
+            点任意层里的 <span class="text-primary font-bold">虚线 ＋</span> → 弹框搜索/筛选/排序 → 多选 → 「添加」
+          </p>
+          <button class="shrink-0 w-10 h-10 flex items-center justify-center text-gray-300 text-base leading-none rounded hg-ctl hover:text-white" aria-label="关闭提示" @click="dismissHint">×</button>
+        </template>
+        <button class="ml-auto text-[10px] font-bold rounded px-2 py-1 min-h-10 flex items-center justify-center bg-white/10 text-gray-300 shrink-0 hg-ctl hover:bg-white/20 hover:text-white" @click="headerMode = headerMode === 'full' ? 'compact' : 'full'">
           头部:{{ headerMode === 'full' ? '完整' : '紧凑' }}
         </button>
       </div>

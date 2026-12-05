@@ -45,6 +45,8 @@ export const STORE_KEYS = {
    prefs: `${KEY_PREFIX}prefs`,
    /** 搜索结果缓存（sessionStorage 镜像） */
    searchCache: `${KEY_PREFIX}search-cache`,
+   /** 首次进入的一次性引导是否已关掉（只记一次，之后永不再现） */
+   firstRunHint: `${KEY_PREFIX}first-run-hint`,
 } as const;
 
 // ---------------------------------------------------------------- 存储读写
