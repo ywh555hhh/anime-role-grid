@@ -19,7 +19,7 @@
  *   于是不需要托盘、不需要拖拽门槛、也不需要候选池。
  *
  * 仍然保留：
- *   - 层内/跨层拖动（长按拾起）—— 用于「排完之后微调」
+ *   - 层内/跨层拖动（长按拾起）—— 排完之后微调
  *   - 层级编辑（改名/改色/增删/上下移）、撤销重做
  *   - 品牌头 紧凑/完整 切换（PRD §7.2 的取舍）
  *
@@ -28,7 +28,7 @@
  * 数据来源：经 vite 的 dev proxy 调用 /api/search（服务端代理，带鉴权与缓存）。
  * 网络失败时回落到硬编码的 28 个真实角色，保证原型永远能用。
  */
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { VueDraggable } from 'vue-draggable-plus'
 import { PROTO_POOL } from '~/pages/hangla-proto-items'
 import { bgmThumb, proxyImage } from '~/logic/imageUrl'
@@ -135,7 +135,7 @@ const YEAR_FILTERS: Array<{ key: YearKey; label: string; range?: string[] }> = [
 
 // ---------------------------------------------------------------- 类型
 
-/** 榜上的一个物品。可选字段来自 Bangumi 返回，用于展示评分/年份，也用于排序 */
+/** 榜上的一个物品。可选字段来自 Bangumi 返回，展示评分/年份与排序都会读到 */
 interface BoardItem {
     /**
      * 真正唯一的键。
@@ -256,12 +256,34 @@ const flashTier = ref<number | null>(null)
  * 刻意不用 window.alert：它会**阻塞整个页面**（连 CDP 的输入事件都发不进去），
  * 在手机上也很难看。toast 是非阻塞的，不影响接着操作。
  */
+interface ToastAction {
+    label: string
+    run: () => void
+}
+
 const toast = ref('')
+/** 提示条上的可选动作（如"撤销"）。toast 消失时一并清掉，避免点到已过期的动作 */
+const toastAction = ref<ToastAction | null>(null)
 let toastTimer: number | undefined
-function showToast(msg: string, ms = 2600) {
+function showToast(msg: string, ms = 2600, action: ToastAction | null = null) {
     toast.value = msg
+    toastAction.value = action
     if (toastTimer !== undefined) window.clearTimeout(toastTimer)
-    toastTimer = window.setTimeout(() => (toast.value = ''), ms)
+    toastTimer = window.setTimeout(() => {
+        toast.value = ''
+        toastAction.value = null
+    }, ms)
+}
+function clearToast() {
+    if (toastTimer !== undefined) window.clearTimeout(toastTimer)
+    toast.value = ''
+    toastAction.value = null
+}
+function runToastAction() {
+    const action = toastAction.value
+    if (!action) return
+    clearToast()
+    action.run()
 }
 
 interface Snapshot { tiers: Tier[] }
@@ -287,10 +309,20 @@ function redo() {
     tiers.value = s.tiers
 }
 function resetAll() {
-    undoStack.value = []; redoStack.value = []
+    // 重置是破坏性操作，必须先存一份快照：否则点错一次就找不回整张榜。
+    // 撤销栈刻意**不清空** —— 重置前的删除/排序也仍然可以继续撤销。
+    pushHistory()
     tiers.value = buildTiers()
-    // 连记忆一起清：否则刷新一下旧榜又回来了，比不重置更困惑
+    // 连记忆一起清：否则刷新一下旧榜又回来了，比不重置更困惑。
+    // 撤销时 watch(tiers) 会把恢复后的榜单重新写回，所以刷新也还在。
     removeStored(STORE_KEYS.board)
+    showToast('已重置', 6000, {
+        label: '撤销',
+        run: () => {
+            undo()
+            showToast('已恢复')
+        },
+    })
 }
 
 // ---------------------------------------------------------------- 记忆：写回榜
@@ -302,6 +334,29 @@ const persistBoard = debounce(
     300,
 )
 watch(tiers, persistBoard, { deep: true })
+
+/**
+ * 页面要走了就别再等去抖 —— 立刻把待写入的快照落地。
+ *
+ * 300ms 去抖是为了拖拽不卡（localStorage 是同步 IO），代价是最后一次修改
+ * 还悬在内存里。用户在窗口期内刷新 / 关标签 / 切后台，读到的就是上一次的版本，
+ * 拖拽和批量添加最容易中招。
+ *
+ *   pagehide          刷新、关页面、跳链时触发（bfcache 也算），比 beforeunload
+ *                     可靠：手机上 beforeunload 常被直接跳过。
+ *   visibilitychange  切后台/切标签时更早触发，移动端尤其重要（可能不等到 pagehide
+ *                     就因内存被回收）。只处理 hidden，显示出来时不必写。
+ */
+function flushBoardNow() { persistBoard.flush() }
+function onVisibilityChange() {
+    if (document.visibilityState === 'hidden') flushBoardNow()
+}
+window.addEventListener('pagehide', flushBoardNow)
+document.addEventListener('visibilitychange', onVisibilityChange)
+onBeforeUnmount(() => {
+    window.removeEventListener('pagehide', flushBoardNow)
+    document.removeEventListener('visibilitychange', onVisibilityChange)
+})
 
 // ---------------------------------------------------------------- 层级编辑
 
@@ -463,7 +518,7 @@ const usedFallback = ref(false)
 const availableSorts = computed(() => SORTS_BY_KIND[KIND_QUERY[kind.value].searchMode])
 const isSubject = computed(() => KIND_QUERY[kind.value].searchMode === 'subject')
 
-/** 结果里出现过的平台（用于生成平台筛选项，不必写死） */
+/** 结果里出现过的平台（据此生成平台筛选项，不必写死） */
 const platformOptions = computed(() => {
     const set = new Set<string>()
     // 必须用 rawResults：用过滤后的 results 的话，
@@ -935,7 +990,7 @@ const stateSummary = computed(() => ({
   <div class="h-[100dvh] flex flex-col bg-gray-50 text-gray-900 overflow-hidden select-none">
 
     <!-- ===== PART 1 · 品牌主视图 ===== -->
-    <header class="shrink-0 bg-white border-b border-gray-100 px-3" :class="headerMode === 'full' ? 'pt-5 pb-3' : 'py-2'">
+    <header class="shrink-0 bg-white border-b border-gray-100 px-2 hg-shell" data-block="header" :class="headerMode === 'full' ? 'pt-5 pb-3' : 'py-2'">
       <div v-if="headerMode === 'full'" class="flex flex-col items-center gap-2">
         <img src="/logo.png" alt="我推的格子" class="w-14 h-14 object-contain" />
         <h1 class="font-bold tracking-widest text-2xl" style="font-family: 'Noto Serif SC', serif;">
@@ -956,11 +1011,19 @@ const stateSummary = computed(() => ({
     </header>
 
     <!-- ===== PART 2 · 预览区 = 操作区（层级行） ===== -->
-    <main class="flex-1 min-h-0 overflow-y-auto p-2 flex flex-col gap-2" style="overscroll-behavior: none;">
+    <main class="flex-1 min-h-0 overflow-y-auto p-2 flex flex-col gap-2 hg-shell" data-block="preview" style="overscroll-behavior: none;">
+      <!--
+        `shrink-0`：层级行的高度由内容决定（色板 20 + 间距 4 + 三件套 40 = 64 内容高，
+        加上下 1px 边框 = 66），`min-height: 64px` 只是下限。原来的行是默认的
+        `flex-shrink: 1`，当预览区装不下（8 层以上、或展开导出设置 + 看状态）时，
+        flex 会先把每一行从 66 压到 64 —— 内容盒 64 → 62，物品区的 8px 上下内边距
+        被压成 6/6 而 overflow-hidden 再吃掉 1px，编辑态里 24×20 的色板被压成 24×18
+        （三件套因 min-height:40 顶住不缩）。行高因此随「装不装得下」在 64/66 之间跳。
+        行该多高由内容说了算，装不下就让预览区滚 —— 和正常态一模一样。 -->
       <div
         v-for="(tier, ti) in tiers"
         :key="tier.key"
-        class="flex rounded-lg overflow-hidden border border-gray-200 bg-white"
+        class="shrink-0 flex rounded-lg overflow-hidden border border-gray-200 bg-white"
         :class="flashTier === tier.key ? 'ring-4 ring-primary/40 shadow-lg' : ''"
         style="min-height: 64px;"
       >
@@ -969,11 +1032,22 @@ const stateSummary = computed(() => ({
           <input
             v-if="editMode"
             :value="tier.name"
-            class="w-full bg-white/25 rounded text-center text-xs font-bold outline-none"
+            class="w-full min-h-10 bg-white/25 rounded text-center text-xs font-bold outline-none focus:ring-2 focus:ring-white/70"
             @change="renameTier(tier, ($event.target as HTMLInputElement).value)"
           />
-          <span v-else class="text-sm font-black tracking-wide text-center leading-tight">{{ tier.name }}</span>
-          <span class="text-[10px] opacity-90 mt-0.5">{{ tier.items.length }}</span>
+          <!-- 层名是用户数据，长度没有上限，必须给它一个上界，否则它会自己改写这一行的几何：
+               `max-w-full` 把宽度钉在色块内容盒（68px）以内、但**不撑满** —— 原来没有宽度约束，
+               一个不含空格的长名字（Supercalifragilistic）会把名字盒撑到 156px，左边溢出 39.91px
+               被行的 `overflow-hidden` 切掉（开头几个字母直接看不见），右边溢出 39.91px 压到
+               物品区的虚线 ＋ 上（实测名字右沿 124.91 > 色块右沿 85）；用 `max-w-full` 而不是
+               `w-full`，是为了让短名字的盒子仍是 fit-content —— 默认那五个层名逐像素零变化；
+               `break-all` 让无空格的名字能在 68px 里折行（中文本来就折，英文/拼音原来不折）；
+               `line-clamp-2` 把行数钉死在 2 行 —— 3 行名字曾把行高从 66 撑到 73.5、色块上下
+               留白从 13.75/13.75 压到 0/0，4 行撑到 91，且这份坏布局跟着 localStorage 持久化。
+               两行上限与结果卡名字同一个决定（`line-clamp-2`，卡上从第 21 轮起就有这个 class），
+               2 行名字实测仍在 66 的行高里（色块留白 5/5），1 行名字逐像素未变。 -->
+          <span v-else class="max-w-full text-sm font-black tracking-wide text-center leading-tight line-clamp-2 break-all">{{ tier.name }}</span>
+          <span class="text-[10px] opacity-90 mt-1">{{ tier.items.length }}</span>
         </div>
 
         <!-- 已有的物品 + 末尾的「虚线 + 空位」 -->
@@ -985,53 +1059,78 @@ const stateSummary = computed(() => ({
           :delay-on-touch-only="true"
           :force-fallback="true"
           :fallback-on-body="true"
-          class="flex-1 min-w-0 flex items-center gap-1 px-1.5 py-1.5 overflow-x-auto overflow-y-hidden"
+          class="flex-1 min-w-0 flex items-center gap-1 px-2 py-2 overflow-x-auto overflow-y-hidden"
           style="overscroll-behavior: contain; min-height: 48px;"
+          data-role="tier-items"
           @start="onDragStart"
         >
-          <div v-for="it in tier.items" :key="it.uid" class="shrink-0 relative">
+          <div
+            v-for="it in tier.items"
+            :key="it.uid"
+            class="shrink-0 relative group cursor-grab active:cursor-grabbing"
+          >
             <img
               :src="imgSrc(it.image, 200)"
-              class="w-12 h-12 rounded object-cover object-top border border-gray-200 pointer-events-none"
+              class="w-12 h-12 rounded object-cover object-top border border-gray-200 group-hover:border-gray-400 pointer-events-none"
               :title="it.name"
               loading="lazy"
               draggable="false"
             />
             <button
               v-if="editMode"
-              class="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-red-500 text-white text-[9px] leading-none"
+              class="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-red-500 text-white text-[9px] leading-none flex items-center justify-center hg-ctl hover:bg-red-600"
+              aria-label="移除物品"
               @click.stop="removeItem(tier, it.uid)"
             >✕</button>
           </div>
 
-          <!-- ★ 主操作入口：虚线加号 -->
+          <!-- ★ 主操作入口：虚线加号。
+               它是列表最后一项（跟着列表滚）：长层级里要滑到 item 区末尾才出现 ——
+               item 区 296px / 满行 792px，滑到末尾时它整体可见（tests 里有位置断言）。
+               刻意没做成 sticky：390 下 item 区在编辑模式只剩 164px，
+               钉在右边会长期盖住一个 48px 的物品位。 -->
           <button
-            class="shrink-0 w-12 h-12 rounded border-2 border-dashed flex flex-col items-center justify-center transition-colors"
-            :class="editMode ? 'border-gray-200 text-gray-300' : 'border-gray-400 text-gray-500 active:bg-pink-50 active:border-primary active:text-primary'"
+            class="shrink-0 w-12 h-12 rounded border-2 border-dashed flex flex-col items-center justify-center hg-ctl"
+            :class="editMode ? 'border-gray-200 text-gray-300 hover:border-gray-300 hover:text-gray-400' : 'border-gray-400 text-gray-500 hover:border-primary hover:text-primary active:bg-pink-50 active:border-primary active:text-primary'"
+            aria-label="添加"
             @click.stop="openDialog(tier.key)"
           >
             <span class="text-lg leading-none font-bold">＋</span>
-            <span class="text-[8px] leading-none mt-0.5">添加</span>
           </button>
         </VueDraggable>
 
         <!-- 编辑控件 -->
-        <div v-if="editMode" class="shrink-0 flex flex-col justify-center gap-0.5 pr-1">
+        <!--
+          这一列的四个控件都带 `focus:ring-inset`：聚焦环画在**控件内侧**，不是外侧。
+
+          为什么：列的内容高正好是 20（色板）+ 4（间距）+ 40（三件套）= 64，也就是整行的内容盒
+          高度 —— 色板贴着行的内容顶、三件套贴着内容底，一点余量都没有；而聚焦环是 2px、画在
+          border box **外侧**，于是被行的 `overflow-hidden` 按边切掉：色板的环上沿整条看不见，
+          ▲▼✕ 的环下沿整条看不见（390×844 headless chrome 逐像素数：色板外上 0 / 外下 576 /
+          外左 448 / 外右 448 个粉像素，✕ 外上 1088 / 外下 0 / 外左 1087 / 外右 1087）。
+          环改画在内侧后四边都在控件自己的盒子里，裁不到；宽度 2px、颜色 primary/50、圆角、
+          尺寸、行高、间距**一个都没变** —— 这是唯一不改几何的修法（把行撑高会动布局，
+          那属于另一个决定）。
+        -->
+        <div v-if="editMode" class="shrink-0 flex flex-col items-center justify-center gap-1 pr-1" data-role="tier-editor">
           <input
             type="color"
             :value="tier.color"
-            class="w-6 h-5 p-0 border-0 bg-transparent"
+            class="w-6 h-5 p-0 border-0 bg-transparent hg-ctl focus:ring-inset"
+            aria-label="层级颜色"
             @input="recolorTier(tier, ($event.target as HTMLInputElement).value)"
           />
-          <div class="flex gap-0.5">
-            <button class="text-[10px] px-1 bg-gray-100 rounded" @click="moveTier(ti, -1)">▲</button>
-            <button class="text-[10px] px-1 bg-gray-100 rounded" @click="moveTier(ti, 1)">▼</button>
-            <button class="text-[10px] px-1 bg-red-50 text-red-500 rounded" @click="removeTier(tier)">✕</button>
+          <div class="flex items-center gap-1">
+            <!-- 三件套 16×16 → 40×40：390 下手指够不着 16px 的键；40 是这个 64px 行里
+                 一行放三个的上限（色板 20 + 间距 4 + 40 = 64，正好等于行内容高）。 -->
+            <button class="w-10 h-10 flex items-center justify-center text-[10px] leading-none bg-gray-100 rounded hg-ctl focus:ring-inset hover:bg-gray-200" :disabled="ti === 0" aria-label="上移层级" @click="moveTier(ti, -1)">▲</button>
+            <button class="w-10 h-10 flex items-center justify-center text-[10px] leading-none bg-gray-100 rounded hg-ctl focus:ring-inset hover:bg-gray-200" :disabled="ti === tiers.length - 1" aria-label="下移层级" @click="moveTier(ti, 1)">▼</button>
+            <button class="w-10 h-10 flex items-center justify-center text-[10px] leading-none bg-red-50 text-red-500 rounded hg-ctl focus:ring-inset hover:bg-red-100" aria-label="删除层级" @click="removeTier(tier)">✕</button>
           </div>
         </div>
       </div>
 
-      <button v-if="editMode" class="text-xs font-bold text-gray-500 border border-dashed border-gray-300 rounded-lg py-2" @click="addTier">
+      <button v-if="editMode" class="text-xs font-bold text-gray-500 border border-dashed border-gray-300 rounded-lg py-2 min-h-10 hg-ctl hover:border-gray-400 hover:text-gray-600 hover:bg-gray-50" @click="addTier">
         ＋ 加一层
       </button>
 
@@ -1040,17 +1139,20 @@ const stateSummary = computed(() => ({
         <div>total: {{ stateSummary.total }} &nbsp; {{ stateSummary.history }}</div>
         <div>search: {{ stateSummary.search }}</div>
         <div>cache: {{ stateSummary.cache }}</div>
-        <button class="mt-1.5 px-2 py-1 rounded bg-gray-700 text-gray-100" @click="forgetEverything">
-          忘掉全部记忆（清榜 + 清设置 + 清缓存）
+        <button class="mt-1 px-2 py-1 min-h-10 rounded bg-gray-700 text-gray-100 hg-ctl hover:bg-gray-600" @click="forgetEverything">
+          忘掉全部（不可撤销）
         </button>
       </div>
     </main>
 
     <!-- ===== PART 3 · 按钮区（导出是第一大按钮，PRD §3） ===== -->
-    <div class="shrink-0 bg-white border-t border-gray-200 px-2 pt-1.5 pb-1.5 flex flex-col gap-1.5">
+    <!-- `relative` 是给底部轻提示当锚点的：提示条挂在 `bottom-full` 上，跟着这条按钮区走 ——
+         它原来是 `fixed bottom-32`（距视口底 128px），而这条按钮区在 390 屏上是 157~319px 高，
+         于是提示条落在按钮区**内部**，把「导出图片」这个主按钮的上半截盖住（实测 44px 盖住 20px）。 -->
+    <div class="relative shrink-0 bg-white border-t border-gray-200 px-2 pt-2 pb-2 flex flex-col gap-2 hg-shell" data-block="actions">
       <!-- 导出设置：折叠时只占一行，并直接把当前的导出效果写在摘要里 -->
       <button
-        class="w-full flex items-center gap-1.5 px-2 py-1.5 rounded-lg bg-gray-50 border border-gray-200 text-left"
+        class="w-full flex items-center gap-2 px-2 py-2 min-h-10 rounded-lg bg-gray-50 border border-gray-200 text-left hg-ctl hover:border-gray-300"
         @click="showExportOpts = !showExportOpts"
       >
         <span class="i-carbon-settings text-gray-500 shrink-0" />
@@ -1063,31 +1165,31 @@ const stateSummary = computed(() => ({
         />
       </button>
 
-      <div v-if="showExportOpts" class="flex flex-col gap-1.5 p-2 rounded-lg bg-gray-50 border border-gray-200">
+      <div v-if="showExportOpts" class="flex flex-col gap-2 p-2 rounded-lg bg-gray-50 border border-gray-200">
         <input
           v-model="boardTitle"
-          class="w-full px-2.5 py-1.5 rounded-md border border-gray-300 bg-white text-xs text-black outline-none focus:border-primary transition-colors"
+          class="w-full px-3 py-2 min-h-10 rounded-md border border-gray-300 bg-white text-xs text-black outline-none focus:border-primary focus:ring-2 focus:ring-primary/50 transition-colors"
           placeholder="榜单标题"
           type="text"
         />
         <input
           v-model="boardAuthor"
-          class="w-full px-2.5 py-1.5 rounded-md border border-gray-300 bg-white text-xs text-black outline-none focus:border-primary transition-colors"
-          placeholder="排表人（留空则不显示）"
+          class="w-full px-3 py-2 min-h-10 rounded-md border border-gray-300 bg-white text-xs text-black outline-none focus:border-primary focus:ring-2 focus:ring-primary/50 transition-colors"
+          placeholder="排表人"
           type="text"
         />
-        <div class="flex items-center gap-1.5">
+        <div class="flex items-center gap-2">
           <button
-            class="flex-1 flex items-center justify-center gap-1 text-xs px-2 py-1.5 rounded-md border bg-white"
-            :class="showItemNames ? 'border-primary text-primary' : 'border-gray-300 text-gray-500'"
+            class="flex-1 flex items-center justify-center gap-1 text-xs px-3 py-2 min-h-10 rounded-md border bg-white hg-ctl"
+            :class="showItemNames ? 'border-primary text-primary hover:bg-primary-light' : 'border-gray-300 text-gray-500 hover:bg-gray-50 hover:text-gray-600'"
             @click="showItemNames = !showItemNames"
           >
             <span :class="showItemNames ? 'i-carbon-checkbox-checked' : 'i-carbon-checkbox'" />
             显示名字
           </button>
           <button
-            class="flex-1 flex items-center justify-center gap-1 text-xs px-2 py-1.5 rounded-md border bg-white"
-            :class="showQrCode ? 'border-primary text-primary' : 'border-gray-300 text-gray-500'"
+            class="flex-1 flex items-center justify-center gap-1 text-xs px-3 py-2 min-h-10 rounded-md border bg-white hg-ctl"
+            :class="showQrCode ? 'border-primary text-primary hover:bg-primary-light' : 'border-gray-300 text-gray-500 hover:bg-gray-50 hover:text-gray-600'"
             @click="showQrCode = !showQrCode"
           >
             <span :class="showQrCode ? 'i-carbon-checkbox-checked' : 'i-carbon-checkbox'" />
@@ -1096,51 +1198,66 @@ const stateSummary = computed(() => ({
         </div>
       </div>
 
-      <button class="btn-primary w-full py-2.5 text-sm" :disabled="exporting" @click="exportBoard">
+      <button class="btn-primary w-full py-3 min-h-10 text-sm" :disabled="exporting" @click="exportBoard">
         <span :class="exporting ? 'i-carbon-circle-dash animate-spin' : 'i-carbon-download'" />
         {{ exporting ? '正在合成图片…' : '导出图片' }}
       </button>
-      <div class="flex items-center gap-1.5">
-        <button class="btn-outline-gray text-xs px-2 py-1.5" :class="editMode ? 'ring-2 ring-primary' : ''" @click="editMode = !editMode">层级编辑</button>
-        <button class="btn-outline-gray text-xs px-2 py-1.5" :class="!undoStack.length ? 'opacity-40' : ''" @click="undo">撤销{{ undoStack.length ? ` ${undoStack.length}` : '' }}</button>
-        <button class="btn-outline-gray text-xs px-2 py-1.5" :class="!redoStack.length ? 'opacity-40' : ''" @click="redo">重做{{ redoStack.length ? ` ${redoStack.length}` : '' }}</button>
-        <button class="btn-outline-gray text-xs px-2 py-1.5" @click="resetAll">重置</button>
-        <button class="btn-outline-gray text-xs px-2 py-1.5 ml-auto" @click="showState = !showState">{{ showState ? '藏状态' : '看状态' }}</button>
+      <div class="flex items-center gap-2">
+        <button class="btn-outline-gray text-xs px-2 py-2 min-h-10" :class="editMode ? 'ring-2 ring-primary' : ''" @click="editMode = !editMode">层级编辑</button>
+        <button class="btn-outline-gray text-xs px-2 py-2 min-h-10" :disabled="!undoStack.length" @click="undo">撤销{{ undoStack.length ? ` ${undoStack.length}` : '' }}</button>
+        <button class="btn-outline-gray text-xs px-2 py-2 min-h-10" :disabled="!redoStack.length" @click="redo">重做{{ redoStack.length ? ` ${redoStack.length}` : '' }}</button>
+        <button class="btn-outline-gray text-xs px-2 py-2 min-h-10" @click="resetAll">重置</button>
+        <button class="btn-outline-gray text-xs px-2 py-2 min-h-10 ml-auto" @click="showState = !showState">{{ showState ? '藏状态' : '看状态' }}</button>
+      </div>
+
+      <!-- ===== 轻提示（非阻塞） =====
+           挂在按钮区上而不是视口上：`bottom-full + mb-2` 永远落在按钮区上方 8px，
+           按钮区因「导出设置」展开而长高时提示条自己跟着上移，不需要再维护一个魔数。
+
+           z 层：`z-40` —— 页面层的顶，**模态层之下**。提示条原来写的是 `z-[70]`，比挑错器弹框
+           （`z-50`）和导出结果浮层（`z-[60]`）都高，于是「重置」后 6 秒里打开挑错器，那条
+           「已重置 撤销」会浮在搜索结果网格上（实测 108×56 的浮层压住第二行卡片的名字区），
+           而且它的「撤销」按钮带 `pointer-events-auto` —— 手指本来要点卡片，命中的却是撤销，
+           在挑错器里静默地把上一个动作撤了（390×844 headless chrome 实测：该点 elementFromPoint
+           返回的是 BUTTON|撤销，把提示条临时隐藏后同一点是 IMG|卡片封面）。 -->
+      <div
+        v-if="toast"
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        data-role="toast"
+        class="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 z-40 px-3 py-2 rounded-lg bg-gray-900/90 text-white text-xs shadow-lg pointer-events-none max-w-[86vw] flex items-center gap-2"
+      >
+        <span class="text-center">{{ toast }}</span>
+        <button
+          v-if="toastAction"
+          class="pointer-events-auto shrink-0 inline-flex items-center justify-center px-2 min-h-10 font-bold text-primary underline rounded hg-ctl hover:text-primary-hover"
+          @click="runToastAction"
+        >{{ toastAction.label }}</button>
       </div>
     </div>
 
     <!-- ===== PART 4 · 原型提示条 ===== -->
-    <div class="shrink-0 bg-gray-900 px-2 py-1.5">
+    <div class="shrink-0 bg-gray-900 px-2 py-1 hg-shell" data-block="tipbar">
       <div class="flex items-center gap-2">
         <p class="text-[10px] text-gray-300 leading-tight flex-1">
           点任意层里的 <span class="text-primary font-bold">虚线 ＋</span> → 弹框搜索/筛选/排序 → 多选 → 「添加」
         </p>
-        <button class="text-[10px] font-bold rounded px-2 py-1 bg-white/10 text-gray-300 shrink-0" @click="headerMode = headerMode === 'full' ? 'compact' : 'full'">
+        <button class="text-[10px] font-bold rounded px-2 py-1 min-h-10 flex items-center justify-center bg-white/10 text-gray-300 shrink-0 hg-ctl hover:bg-white/20 hover:text-white" @click="headerMode = headerMode === 'full' ? 'compact' : 'full'">
           头部:{{ headerMode === 'full' ? '完整' : '紧凑' }}
         </button>
       </div>
     </div>
 
-    <!-- ===== 轻提示（非阻塞） ===== -->
-    <div
-      v-if="toast"
-      class="fixed left-1/2 -translate-x-1/2 bottom-32 z-[70] px-3 py-2 rounded-lg bg-gray-900/90 text-white text-xs shadow-lg pointer-events-none max-w-[86vw] text-center"
-    >
-      {{ toast }}
-    </div>
-
     <!-- ===== 导出结果 ===== -->
     <Teleport to="body">
       <div v-if="exportedUrl" class="fixed inset-0 z-[60] bg-black/85 flex flex-col" @click="exportedUrl = ''">
-        <div class="flex-1 min-h-0 overflow-auto p-3 flex items-start justify-center" @click.stop>
+        <div class="flex-1 min-h-0 overflow-auto p-3 flex items-start justify-center hg-shell" @click.stop>
           <img :src="exportedUrl" class="max-w-full h-auto rounded shadow-2xl bg-white" />
         </div>
-        <div class="shrink-0 bg-black/90 px-3 py-3 flex items-center gap-2" @click.stop>
-          <p class="text-[11px] text-gray-300 flex-1 leading-tight">
-            iOS 上<b class="text-white">长按图片</b>保存到相册；桌面端可右键另存。
-          </p>
-          <a :href="exportedUrl" download="hangla.png" class="btn-primary px-3 py-2 text-xs">下载</a>
-          <button class="text-gray-300 text-xs px-2 py-2" @click="exportedUrl = ''">关闭</button>
+        <div class="shrink-0 bg-black/90 px-3 py-3 flex items-center gap-2 hg-shell" @click.stop>
+          <a :href="exportedUrl" download="hangla.png" class="btn-primary px-3 py-2 min-h-10 text-xs ml-auto">下载</a>
+          <button class="text-gray-300 text-xs px-2 py-2 min-h-10 rounded hg-ctl hover:text-white" @click="exportedUrl = ''">关闭</button>
         </div>
       </div>
     </Teleport>
@@ -1149,13 +1266,19 @@ const stateSummary = computed(() => ({
     <Teleport to="body">
       <div
         v-if="dialogOpen"
-        class="fixed left-0 top-0 z-50 flex flex-col bg-gray-50"
+        class="fixed left-0 top-0 z-50 w-full flex flex-col bg-gray-50"
         style="height: 100vh; height: 100dvh"
       >
         <!-- 顶栏 -->
-        <div class="shrink-0 bg-white px-3 pt-2 flex items-center gap-2">
+        <!-- 上下都留 8：弹框内其余五个区块都是 py-2（8 + 1px 分隔线 + 8 = 16-17 的块间距），
+             顶栏原来只有 pt-2，标题行与目标层胶囊之间就只剩 8px，是全弹框唯一一条半档的缝。
+
+             还要有那条 1px 分隔线：弹框里每一条「白 → 白」的块缝都有 `border-gray-100`
+             （目标层 / 类型 tab / 搜索 / 常驻条 / 底栏），只有顶栏下面是裸的 —— 标题行
+             于是跟目标层漂在一起，缝也比别处矮 1px（16 vs 17，实测）。 -->
+        <div class="shrink-0 bg-white px-2 py-2 flex items-center gap-2 border-b border-gray-100 hg-shell" data-block="picker-head">
           <span class="text-sm font-black">加进榜里</span>
-          <button class="ml-auto text-gray-400 text-xl leading-none px-1" @click="closeDialog">×</button>
+          <button class="ml-auto w-10 h-10 flex items-center justify-center text-gray-400 text-xl leading-none rounded hg-ctl hover:text-gray-600" aria-label="关闭" @click="closeDialog">×</button>
         </div>
 
         <!--
@@ -1163,51 +1286,51 @@ const stateSummary = computed(() => ({
           之前要换层必须关掉弹框 → 点另一层的虚线＋ → 再搜一遍，
           同一个词要搜两次才能放进两层 —— 这是「操作逻辑不对」最直观的地方。
         -->
-        <div class="shrink-0 bg-white px-2 py-1.5 flex items-center gap-1.5 overflow-x-auto border-b border-gray-100">
+        <div class="shrink-0 bg-white px-2 py-2 flex items-center gap-2 overflow-x-auto border-b border-gray-100 hg-shell" data-block="picker-targets">
           <span class="text-[10px] text-gray-400 shrink-0">加到</span>
           <button
             v-for="t in tiers"
             :key="t.key"
-            class="shrink-0 text-[11px] font-bold rounded-full px-2.5 py-1 border"
-            :class="dialogTierKey === t.key ? 'text-white border-transparent' : 'text-gray-600 border-gray-200 bg-gray-50'"
+            class="shrink-0 min-w-10 text-[11px] font-bold rounded-full px-3 py-1 min-h-10 border hg-ctl"
+            :class="dialogTierKey === t.key ? 'text-white border-transparent hover:opacity-90' : 'text-gray-600 border-gray-200 bg-gray-50 hover:border-gray-300 hover:bg-white'"
             :style="dialogTierKey === t.key ? { backgroundColor: t.color } : undefined"
             @click="dialogTierKey = t.key"
           >{{ t.name }}</button>
         </div>
 
         <!-- 类型 tab -->
-        <div class="shrink-0 bg-white px-2 py-1.5 flex gap-1.5 overflow-x-auto border-b border-gray-100">
+        <div class="shrink-0 bg-white px-2 py-2 flex gap-2 overflow-x-auto border-b border-gray-100 hg-shell">
           <button
             v-for="t in KIND_TABS"
             :key="t.key"
-            class="shrink-0 text-xs font-bold rounded-full px-3 py-1.5"
-            :class="kind === t.key ? 'bg-primary text-white' : 'bg-gray-100 text-gray-600'"
+            class="shrink-0 text-xs font-bold rounded-full px-3 py-2 min-h-10 hg-ctl"
+            :class="kind === t.key ? 'hg-chip-on' : 'hg-chip-off'"
             @click="setKind(t.key)"
           >{{ t.label }}</button>
         </div>
 
         <!-- 搜索 + 筛选入口（筛选条件收进面板，结果区不再被压掉一半） -->
-        <div class="shrink-0 bg-white px-2 py-2 flex flex-col gap-1.5 border-b border-gray-100">
-          <div class="flex gap-1.5">
+        <div class="shrink-0 bg-white px-2 py-2 flex flex-col gap-2 border-b border-gray-100 hg-shell" data-block="picker-search">
+          <div class="flex gap-2">
             <input
               v-model="keyword"
-              class="input-std flex-1 py-2"
-              :placeholder="isSubject ? '搜作品名（留空＝直接看榜）' : '搜角色名'"
+              class="input-std flex-1 py-2 min-h-10 focus:ring-2 focus:ring-primary/50"
+              :placeholder="isSubject ? '搜作品名' : '搜角色名'"
               @keyup.enter="runSearch({ force: true })"
             />
-            <button class="btn-primary text-xs px-3" @click="runSearch({ force: true })">搜索</button>
+            <button class="btn-primary text-xs px-3 min-h-10" @click="runSearch({ force: true })">搜索</button>
           </div>
 
-          <div class="flex items-center gap-1.5 min-w-0">
+          <div class="flex items-center gap-2 min-w-0">
             <button
-              class="shrink-0 flex items-center gap-1 text-[11px] font-bold rounded px-2.5 py-1 border"
-              :class="activeFilterCount ? 'border-primary text-primary bg-white' : 'border-gray-200 text-gray-600 bg-gray-50'"
+              class="shrink-0 flex items-center gap-1 text-[11px] font-bold rounded px-3 py-1 min-h-10 border hg-ctl"
+              :class="activeFilterCount ? 'border-primary text-primary bg-white hover:bg-primary-light' : 'border-gray-200 text-gray-600 bg-gray-50 hover:border-gray-300 hover:bg-white'"
               @click="filterSheetOpen = true"
-            ><span class="i-carbon-filter" />筛选<span v-if="activeFilterCount">（{{ activeFilterCount }}）</span></button>
-            <span class="text-[11px] text-gray-400 truncate">{{ activeFilterSummary || '未加筛选' }}</span>
+            ><span class="i-carbon-filter" /><span>筛选<span v-if="activeFilterCount">（{{ activeFilterCount }}）</span></span></button>
+            <span class="text-[11px] text-gray-400 truncate">{{ activeFilterSummary }}</span>
             <button
               v-if="activeFilterCount"
-              class="ml-auto shrink-0 text-[11px] text-gray-400 underline"
+              class="ml-auto shrink-0 inline-flex items-center justify-center px-3 min-h-10 text-[11px] text-gray-400 underline rounded hg-ctl hover:text-gray-600"
               @click="clearFilters"
             >清空</button>
           </div>
@@ -1222,36 +1345,54 @@ const stateSummary = computed(() => ({
         -->
         <div
           ref="scrollEl"
-          class="flex-1 min-h-0 overflow-y-auto p-2"
+          class="flex-1 min-h-0 overflow-y-auto p-2 hg-shell"
+          data-block="picker-results"
           style="-webkit-overflow-scrolling: touch; overscroll-behavior: contain"
           @scroll.passive="onResultsScroll"
         >
-          <div v-if="!loading && rawResults.length" class="text-[10px] text-gray-400 pb-1.5">
+          <!-- 计数行与下方卡片之间留 8（原来是 4，`pb-1`）：
+               它上方是容器给的 8，下方只给 4 就成了全页唯一一处半档内边距；
+               更实在的代价是选中卡片的 2px 选中环画在边框盒**外**，4px 的缝里塞掉 2px，
+               环的上沿正好压在这行文字的留白里（实测 300 的行盒底 / 302 的环顶）。 -->
+          <div v-if="!loading && rawResults.length" class="text-[10px] text-gray-400 pb-2">
             已加载 {{ rawResults.length }} 条<span v-if="totalCount"> / 共 {{ totalCount }} 条</span>
             <span v-if="rawResults.length !== results.length" class="text-gray-300">
               （筛选后显示 {{ results.length }} 条）
             </span>
           </div>
           <div v-if="loading" class="text-center py-10 text-sm text-gray-400">搜索中…</div>
-          <div v-else-if="!results.length" class="text-center py-10 text-sm text-gray-400">
-            <div>没搜到。换个关键词，或清空关键词直接看榜。</div>
+          <div v-else-if="!results.length" class="text-center py-10 text-sm text-gray-400" data-block="picker-empty">
+            <div>没搜到</div>
             <!-- 筛选把结果滤空时，直接给出路，而不是只告诉用户「没搜到」 -->
-            <button v-if="activeFilterCount" class="mt-2 text-primary text-xs underline" @click="clearFilters">
-              清空筛选试试
+            <button v-if="activeFilterCount" class="mt-2 inline-flex items-center justify-center px-3 min-h-10 text-primary text-xs underline rounded hg-ctl hover:text-primary-hover" @click="clearFilters">
+              清空筛选
             </button>
           </div>
-          <div v-else class="grid grid-cols-3 gap-2">
+          <div v-else class="grid grid-cols-3 xl:grid-cols-5 gap-2">
             <button
               v-for="it in results"
               :key="it.uid"
-              class="relative rounded-lg overflow-hidden bg-white border text-left"
+              class="flex flex-col relative rounded-lg overflow-hidden bg-white border text-left hg-ctl hover:border-gray-300"
               :class="isSelected(it) ? 'border-primary ring-2 ring-primary' : 'border-gray-200'"
               @click="toggleSelect(it)"
             >
               <img :src="imgSrc(it.image, 400)" class="w-full aspect-[2/3] object-cover object-top bg-gray-100" loading="lazy" />
+              <!-- 卡片是 `flex flex-col`（顶对齐）而不是默认的 button：Chrome 默认把 button 的内容块
+                   **垂直居中**，同一行里只要有一张卡少了元信息行（说明区短 15.2px），它就被居中
+                   往下推 7.6px —— 实测三列封面顶 309 / 309 / 316.61。改成顶对齐后内容从卡片上沿
+                   开始排，空出来的那截留在卡片底部，封面顶 309 / 309 / 309。
+                   名字区的两行高（`min-h-[2.5em]`）仍然保留：它保证卡片**内部**名字与元信息行逐行对齐。 -->
               <div class="p-1">
-                <div class="text-[10px] font-bold leading-tight line-clamp-2">{{ it.name }}</div>
-                <div class="text-[9px] text-gray-400 leading-tight mt-0.5 flex gap-1">
+                <!-- 名字区固定两行高（`leading-tight` 1.25 × 2 = 2.5em）：卡片本身是个 button 元素，
+                     Chrome 会把它的内容块**垂直居中** —— 同一行里名字一行的卡内容短 12.5px，
+                     于是整块被居中下移，3 列之间的封面顶差 6.25px、评分行差 6.25px（实测
+                     309 / 315.25 / 315.23）。把名字区钉成两行后每张卡的说明区等高、居中变成
+                     空操作，封面顶、名字顶、评分行三条基线全对齐。 -->
+                <div class="text-[10px] font-bold leading-tight line-clamp-2 min-h-[2.5em]">{{ it.name }}</div>
+                <!-- 元信息行（评分/年份/平台）：三个字段一个都没有时就整行不渲染。
+                     本地回落池没有 score/date/platform，原来这一行是 0 高但仍带 mt-1，
+                     卡片说明区变成「上 4 下 8」，名字看着偏上 4px。 -->
+                <div v-if="it.score || it.date || it.platform" class="text-[9px] text-gray-400 leading-tight mt-1 flex gap-1">
                   <span v-if="it.score" class="text-amber-600 font-bold">{{ it.score.toFixed(1) }}</span>
                   <span v-if="it.date">{{ it.date.slice(0, 4) }}</span>
                   <span v-if="it.platform">{{ it.platform }}</span>
@@ -1261,18 +1402,26 @@ const stateSummary = computed(() => ({
               <!-- 已经在榜上的，直接标出在哪一层：不然只能选完点添加、再被 toast 告知「已经在里了」，白操作一次 -->
               <div
                 v-if="placedByUid.get(it.uid)"
-                class="absolute top-1 left-1 max-w-[74px] truncate rounded px-1 py-0.5 text-[9px] font-bold text-white"
+                class="absolute top-1 left-1 max-w-[74px] truncate rounded px-1 py-1 text-[9px] font-bold text-white"
                 :style="{ backgroundColor: placedByUid.get(it.uid)?.color }"
               >{{ placedByUid.get(it.uid)?.name }}</div>
             </button>
           </div>
-          <!-- 列表末尾的状态。加载中的入口在下方那条常驻栏里（保证任何情况下都能手动点） -->
-          <div class="h-8 flex items-center justify-center text-[10px] text-gray-400">
+          <!-- 列表末尾的状态。加载中的入口在下方那条常驻栏里（保证任何情况下都能手动点）。
+               这一行只在真的有话说时才占位：三种状态都不成立（= 还有下一页、正在自动加载）时
+               它原本是个 32px 的空盒子，把结果区底部白留了一截。
+               高度也从固定 32 改成「至少 32」——里面的「加载失败，重试」是 40px 的键，
+               固定在 32 的行里要塞进去只能上下各溢 4px，压到上一行卡片。 -->
+          <div
+            v-if="loadMoreError || (!hasMore && (reachedCap || results.length))"
+            class="min-h-8 flex items-center justify-center text-[10px] text-gray-400"
+            data-role="results-tail"
+          >
             <template v-if="loadMoreError">
-              <button class="underline text-amber-600" @click="loadMore">加载失败，点这里重试</button>
+              <button class="inline-flex items-center justify-center px-3 min-h-10 underline text-amber-600 rounded hg-ctl hover:text-amber-700" @click="loadMore">加载失败，重试</button>
             </template>
             <template v-else-if="!hasMore && reachedCap">
-              结果很多 · 已加载 {{ rawResults.length }} 条，输入关键词能更快找到
+              结果很多 · 已加载 {{ rawResults.length }} 条
             </template>
             <template v-else-if="!hasMore && results.length">没有更多了</template>
           </div>
@@ -1288,34 +1437,34 @@ const stateSummary = computed(() => ({
           class="absolute inset-0 z-[60] flex flex-col justify-end bg-black/40"
           @click="filterSheetOpen = false"
         >
-          <div class="bg-white rounded-t-2xl max-h-[78%] flex flex-col" @click.stop>
+          <div class="bg-white rounded-t-2xl max-h-[78%] flex flex-col hg-shell" data-block="filter-sheet" @click.stop>
             <div class="shrink-0 px-3 py-2 border-b border-gray-100 flex items-center">
               <span class="text-sm font-bold">筛选</span>
-              <button class="ml-auto text-gray-400 text-xl leading-none px-1" @click="filterSheetOpen = false">×</button>
+              <button class="ml-auto w-10 h-10 flex items-center justify-center text-gray-400 text-xl leading-none rounded hg-ctl hover:text-gray-600" aria-label="关闭" @click="filterSheetOpen = false">×</button>
             </div>
 
-            <div class="flex-1 min-h-0 overflow-y-auto p-3 flex flex-col gap-3.5">
+            <div class="flex-1 min-h-0 overflow-y-auto p-3 flex flex-col gap-3">
               <div>
-                <div class="text-[10px] text-gray-400 mb-1.5">排序</div>
-                <div class="flex flex-wrap gap-1.5">
+                <div class="text-[10px] text-gray-400 mb-1">排序</div>
+                <div class="flex flex-wrap gap-2">
                   <button
                     v-for="s in availableSorts"
                     :key="s.key"
-                    class="text-[11px] font-bold rounded px-2.5 py-1.5"
-                    :class="sort === s.key ? 'bg-gray-800 text-white' : 'bg-gray-100 text-gray-600'"
+                    class="text-[11px] font-bold rounded px-3 py-2 min-h-10 hg-ctl"
+                    :class="sort === s.key ? 'hg-chip-dark-on' : 'hg-chip-off'"
                     @click="sort = s.key; runSearch()"
                   >{{ s.label }}</button>
                 </div>
               </div>
 
               <div v-if="isSubject">
-                <div class="text-[10px] text-gray-400 mb-1.5">年份</div>
-                <div class="flex flex-wrap gap-1.5">
+                <div class="text-[10px] text-gray-400 mb-1">年份</div>
+                <div class="flex flex-wrap gap-2">
                   <button
                     v-for="y in YEAR_FILTERS"
                     :key="y.key"
-                    class="text-[11px] font-bold rounded px-2.5 py-1.5"
-                    :class="yearKey === y.key ? 'bg-gray-800 text-white' : 'bg-gray-100 text-gray-600'"
+                    class="text-[11px] font-bold rounded px-3 py-2 min-h-10 hg-ctl"
+                    :class="yearKey === y.key ? 'hg-chip-dark-on' : 'hg-chip-off'"
                     @click="yearKey = y.key; runSearch()"
                   >{{ y.label }}</button>
                 </div>
@@ -1323,10 +1472,10 @@ const stateSummary = computed(() => ({
 
               <!-- 「名次」单独一组：它和年份是两个维度，之前挤在同一行很容易看错 -->
               <div v-if="isSubject">
-                <div class="text-[10px] text-gray-400 mb-1.5">名次</div>
+                <div class="text-[10px] text-gray-400 mb-1">名次</div>
                 <button
-                  class="text-[11px] font-bold rounded px-2.5 py-1.5"
-                  :class="rankedOnly ? 'bg-gray-800 text-white' : 'bg-gray-100 text-gray-600'"
+                  class="text-[11px] font-bold rounded px-3 py-2 min-h-10 hg-ctl"
+                  :class="rankedOnly ? 'hg-chip-dark-on' : 'hg-chip-off'"
                   @click="rankedOnly = !rankedOnly; runSearch()"
                 >只要有名次</button>
               </div>
@@ -1336,18 +1485,18 @@ const stateSummary = computed(() => ({
                 否则换关键词后这一组会整组消失，而筛选仍在生效 —— 结果为空却说不出原因。
               -->
               <div v-if="platformOptions.length > 1 || platformFilter">
-                <div class="text-[10px] text-gray-400 mb-1.5">平台</div>
-                <div class="flex flex-wrap gap-1.5">
+                <div class="text-[10px] text-gray-400 mb-1">平台</div>
+                <div class="flex flex-wrap gap-2">
                   <button
-                    class="text-[11px] font-bold rounded px-2.5 py-1.5"
-                    :class="!platformFilter ? 'bg-gray-800 text-white' : 'bg-gray-100 text-gray-600'"
+                    class="text-[11px] font-bold rounded px-3 py-2 min-h-10 hg-ctl"
+                    :class="!platformFilter ? 'hg-chip-dark-on' : 'hg-chip-off'"
                     @click="platformFilter = ''"
                   >全部</button>
                   <button
                     v-for="p in platformOptions"
                     :key="p"
-                    class="text-[11px] font-bold rounded px-2.5 py-1.5"
-                    :class="platformFilter === p ? 'bg-gray-800 text-white' : 'bg-gray-100 text-gray-600'"
+                    class="text-[11px] font-bold rounded px-3 py-2 min-h-10 hg-ctl"
+                    :class="platformFilter === p ? 'hg-chip-dark-on' : 'hg-chip-off'"
                     @click="platformFilter = p"
                   >{{ p }}</button>
                 </div>
@@ -1355,8 +1504,8 @@ const stateSummary = computed(() => ({
             </div>
 
             <div class="shrink-0 px-3 py-2 border-t border-gray-100 flex gap-2">
-              <button class="btn-outline-gray flex-1 py-2 text-xs" @click="clearFilters">清空全部</button>
-              <button class="btn-primary flex-1 py-2 text-xs" @click="filterSheetOpen = false">完成</button>
+              <button class="btn-outline-gray flex-1 py-2 min-h-10 text-xs" @click="clearFilters">清空全部</button>
+              <button class="btn-primary flex-1 py-2 min-h-10 text-xs" @click="filterSheetOpen = false">完成</button>
             </div>
           </div>
         </div>
@@ -1371,27 +1520,26 @@ const stateSummary = computed(() => ({
         -->
         <div
           v-if="hasMore || loadingMore"
-          class="shrink-0 bg-white border-t border-gray-100 px-3 py-1.5 flex items-center gap-2"
+          class="shrink-0 bg-white border-t border-gray-100 px-2 py-2 flex items-center gap-2 hg-shell"
         >
           <span class="text-[10px] text-gray-400 flex-1">
             已加载 {{ rawResults.length }} 条<span v-if="totalCount"> / 共 {{ totalCount }} 条</span>
           </span>
           <button
-            class="text-[11px] font-bold text-primary px-2 py-1 disabled:opacity-50"
+            class="text-[11px] font-bold text-primary px-2 py-1 min-h-10 hg-ctl hover:text-primary-hover disabled:opacity-50"
             :disabled="loadingMore"
             @click="loadMore"
           >{{ loadingMore ? '加载中…' : '加载更多' }}</button>
         </div>
 
         <!-- 底部：已选 N + 添加 -->
-        <div class="shrink-0 bg-white border-t-2 border-primary/30 px-3 py-2 flex items-center gap-2">
+        <div class="shrink-0 bg-white border-t-2 border-primary/30 px-2 py-2 flex items-center gap-2 hg-shell" data-block="picker-footer">
           <span class="text-xs text-gray-500">
             已选 <b class="text-primary text-base">{{ selectedItems.length }}</b> 个
           </span>
           <button
-            class="btn-primary flex-1 py-2.5 text-sm"
+            class="btn-primary flex-1 py-3 min-h-10 text-sm"
             :disabled="!selectedItems.length"
-            :class="!selectedItems.length ? 'opacity-40' : ''"
             @click="commitToTier"
           >添加到「{{ dialogTier?.name }}」</button>
         </div>

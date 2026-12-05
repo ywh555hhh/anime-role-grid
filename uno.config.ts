@@ -74,5 +74,22 @@ export default defineConfig({
         'card-base': 'bg-white dark:bg-gray-800 rounded-std border border-border dark:border-border-dark shadow-sm',
         'input-std': 'rounded-inp border border-gray-300 px-4 py-3 bg-white text-black outline-none focus:border-primary',
         'icon-btn': 'p-1 rounded bg-gray-100 hover:bg-primary-light transition-colors text-gray-600 hover:text-primary',
+
+        // /hangla 原型：不走 btn 家族的控件（胶囊开关 / 图标键 / 输入框同伴）共用一套四态 token。
+        // 与上面 btn 用的是同一套：悬停深一档、聚焦 2px 粉环、禁用半透明 + 禁用光标。
+        // 只补状态，不绑定形状、字号、色板 —— 各控件的形状仍由自身 class 决定。
+        'hg-ctl': 'outline-none cursor-pointer transition-colors focus:ring-2 focus:ring-primary/50 disabled:opacity-50 disabled:cursor-not-allowed',
+        // 胶囊/标签类开关的「关 / 开」两态底色：关是灰阶一档、开用主色（深色组用 gray-800）
+        'hg-chip-off': 'bg-gray-100 text-gray-600 hover:bg-gray-200',
+        'hg-chip-on': 'bg-primary text-white hover:bg-primary-hover',
+        'hg-chip-dark-on': 'bg-gray-800 text-white hover:bg-gray-700',
+
+        // /hangla 原型：内容列的宽度上限。整个原型是按 390 设计的，宽屏（≥1280）下
+        // 不加约束就会把层级行、卡片、主按钮一起拉成视口宽度（1440 实测层级行 1424、
+        // 结果卡 469×751，而结果区只有 403 高 —— 一屏放不下一行）。
+        // 这里只声明「到宽屏才生效」的 max-width + 居中：xl 断点以下一个声明都不进样式表，
+        // 390 视口的渲染逐像素不变。`w-full` 必须显式写 —— 只给 max-width + 自动外边距时，
+        // flex 子项的 width:auto 会退回 fit-content（收缩到内容宽），而不是撑满再被夹住。
+        'hg-shell': 'xl:w-full xl:max-w-[1024px] xl:mx-auto',
     }
 })
