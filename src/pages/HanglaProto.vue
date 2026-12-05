@@ -1035,7 +1035,18 @@ const stateSummary = computed(() => ({
             class="w-full min-h-10 bg-white/25 rounded text-center text-xs font-bold outline-none focus:ring-2 focus:ring-white/70"
             @change="renameTier(tier, ($event.target as HTMLInputElement).value)"
           />
-          <span v-else class="text-sm font-black tracking-wide text-center leading-tight">{{ tier.name }}</span>
+          <!-- 层名是用户数据，长度没有上限，必须给它一个上界，否则它会自己改写这一行的几何：
+               `max-w-full` 把宽度钉在色块内容盒（68px）以内、但**不撑满** —— 原来没有宽度约束，
+               一个不含空格的长名字（Supercalifragilistic）会把名字盒撑到 156px，左边溢出 39.91px
+               被行的 `overflow-hidden` 切掉（开头几个字母直接看不见），右边溢出 39.91px 压到
+               物品区的虚线 ＋ 上（实测名字右沿 124.91 > 色块右沿 85）；用 `max-w-full` 而不是
+               `w-full`，是为了让短名字的盒子仍是 fit-content —— 默认那五个层名逐像素零变化；
+               `break-all` 让无空格的名字能在 68px 里折行（中文本来就折，英文/拼音原来不折）；
+               `line-clamp-2` 把行数钉死在 2 行 —— 3 行名字曾把行高从 66 撑到 73.5、色块上下
+               留白从 13.75/13.75 压到 0/0，4 行撑到 91，且这份坏布局跟着 localStorage 持久化。
+               两行上限与结果卡名字同一个决定（`line-clamp-2`，卡上从第 21 轮起就有这个 class），
+               2 行名字实测仍在 66 的行高里（色块留白 5/5），1 行名字逐像素未变。 -->
+          <span v-else class="max-w-full text-sm font-black tracking-wide text-center leading-tight line-clamp-2 break-all">{{ tier.name }}</span>
           <span class="text-[10px] opacity-90 mt-1">{{ tier.items.length }}</span>
         </div>
 
