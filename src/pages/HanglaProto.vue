@@ -1337,11 +1337,16 @@ const stateSummary = computed(() => ({
             <button
               v-for="it in results"
               :key="it.uid"
-              class="relative rounded-lg overflow-hidden bg-white border text-left hg-ctl hover:border-gray-300"
+              class="flex flex-col relative rounded-lg overflow-hidden bg-white border text-left hg-ctl hover:border-gray-300"
               :class="isSelected(it) ? 'border-primary ring-2 ring-primary' : 'border-gray-200'"
               @click="toggleSelect(it)"
             >
               <img :src="imgSrc(it.image, 400)" class="w-full aspect-[2/3] object-cover object-top bg-gray-100" loading="lazy" />
+              <!-- 卡片是 `flex flex-col`（顶对齐）而不是默认的 button：Chrome 默认把 button 的内容块
+                   **垂直居中**，同一行里只要有一张卡少了元信息行（说明区短 15.2px），它就被居中
+                   往下推 7.6px —— 实测三列封面顶 309 / 309 / 316.61。改成顶对齐后内容从卡片上沿
+                   开始排，空出来的那截留在卡片底部，封面顶 309 / 309 / 309。
+                   名字区的两行高（`min-h-[2.5em]`）仍然保留：它保证卡片**内部**名字与元信息行逐行对齐。 -->
               <div class="p-1">
                 <!-- 名字区固定两行高（`leading-tight` 1.25 × 2 = 2.5em）：卡片本身是个 button 元素，
                      Chrome 会把它的内容块**垂直居中** —— 同一行里名字一行的卡内容短 12.5px，
