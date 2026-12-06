@@ -34,49 +34,56 @@ import { fileURLToPath } from 'node:url'
 import { ROOT, parseWranglerJson, readExpectedVersion } from './check-deploy-consistency.mjs'
 
 const DB_NAME = 'anime-grid-db'
-/** 单次诊断的 rows_read 上限（硬约束：D1 免费额度 5M/天，一次 /refresh 已占 2.73M） */
-export const DIAGNOSE_ROWS_BUDGET = 200_000
+/**
+ * 单次诊断的 rows_read 上限。
+ *
+ * 为什么是 2M 而不是 200k：2026-12-06 起热榜改成「v1 / v2 分队列取 max」，
+ * 自证要数 v1 队列的达标候选，**必然要扫一遍全量 save_items**（约 82 万行，
+ * 实测 1.42M rows_read）。这条命令是「上线前后各跑一次」的自证，不是高频探针：
+ * 一天最多一次，绝不能进循环。
+ */
+export const DIAGNOSE_ROWS_BUDGET = 2_000_000
 
 /**
- * 四个数一条 SQL 出（只扫一遍 `saves`，且只从 v2 存档侧驱动 `save_items`）。
+ * 五个数一条 SQL 出：候选总数 / v1 达标 / v2 达标 / max 达标（发布线）/ character 口径。
  *
- * 每个数字与线上口径的对应关系：
- *   v2_saves      ← `saves WHERE hash_version = 2`（含 user_hash 为空的历史行）
- *   v2_templates  ← 同上，`COUNT(DISTINCT template_id)`
- *   k3_templates  ← 与 `STATS_CONTRIBUTOR_PREDICATE` 同义：贡献者至少有一条
- *                    `bangumi_id > 0` 的条目；再按模板数 ≥ 3 个不同 user_hash
- *   k3_candidates ← 与 `TRENDING_SQL` 的具名候选同义：`item_category = 'character'`
- *                    且 `bangumi_id > 0`，按候选数 ≥ 3 个不同 user_hash
+ * 口径与 2026-12-06 的人工核对查询保持一致（便于对齐 12,880 这个数）：
+ *   - 只算 `bangumi_id > 0`、`user_hash` 非空的条目；
+ *   - 「达标」= 该候选在**单一哈希队列内**的 `COUNT(DISTINCT user_hash) >= 3`；
+ *   - `max_ok` = `max(u1, u2) >= 3`，即分队列取最大值，**绝不把 u1 + u2**；
+ *   - `char_max_ok` 额外只看 `item_category = 'character'`，这才是 `/api/trending`
+ *     真实发布口径；人工核对的 12,880 是不分 item_category 的，两者可能不同。
  *
- * `CROSS JOIN` 不是笔误：它锁死「v2 存档在外层、save_items 在内层」的连接顺序，
- * 否则 SQLite 会为了 GROUP BY 改成扫 `idx_items_save_id` 全索引（实测 89 万行）。
+ * `CROSS JOIN` 不是笔误：它锁死「saves 在外层、save_items 在内层」的连接顺序，
+ * 否则 SQLite 会为了 GROUP BY 改成扫全索引。
  */
 export const DIAGNOSE_COUNTS_SQL = `
-WITH v2 AS MATERIALIZED (
-    SELECT s.id, s.template_id, s.user_hash
+WITH cand_user AS MATERIALIZED (
+    SELECT s.hash_version    AS hv,
+           si.bangumi_id      AS bid,
+           si.item_category   AS cat,
+           s.user_hash        AS uh
     FROM saves s
-    WHERE s.hash_version = 2
-),
-contrib AS MATERIALIZED (
-    SELECT v2.template_id, v2.user_hash, si.bangumi_id, si.item_category
-    FROM v2 CROSS JOIN save_items si ON si.save_id = v2.id
-    WHERE v2.user_hash IS NOT NULL
+    CROSS JOIN save_items si ON si.save_id = s.id
+    WHERE s.user_hash IS NOT NULL
       AND si.bangumi_id IS NOT NULL AND si.bangumi_id > 0
+    GROUP BY s.hash_version, si.bangumi_id, si.item_category, s.user_hash
+),
+cand AS (
+    SELECT bid,
+           COUNT(DISTINCT CASE WHEN hv = 1 THEN uh END) AS u1,
+           COUNT(DISTINCT CASE WHEN hv = 2 THEN uh END) AS u2,
+           COUNT(DISTINCT CASE WHEN hv = 1 AND cat = 'character' THEN uh END) AS c1,
+           COUNT(DISTINCT CASE WHEN hv = 2 AND cat = 'character' THEN uh END) AS c2
+    FROM cand_user
+    GROUP BY bid
 )
 SELECT
-    (SELECT COUNT(*) FROM v2) AS v2_saves,
-    (SELECT COUNT(DISTINCT template_id) FROM v2) AS v2_templates,
-    (SELECT COUNT(*) FROM (
-        SELECT template_id FROM contrib
-        GROUP BY template_id
-        HAVING COUNT(DISTINCT user_hash) >= 3
-    )) AS k3_templates,
-    (SELECT COUNT(*) FROM (
-        SELECT bangumi_id FROM contrib
-        WHERE item_category = 'character'
-        GROUP BY bangumi_id
-        HAVING COUNT(DISTINCT user_hash) >= 3
-    )) AS k3_candidates
+    (SELECT COUNT(*) FROM cand) AS total_candidates,
+    (SELECT COUNT(*) FROM cand WHERE u1 >= 3) AS v1_ok,
+    (SELECT COUNT(*) FROM cand WHERE u2 >= 3) AS v2_ok,
+    (SELECT COUNT(*) FROM cand WHERE MAX(u1, u2) >= 3) AS max_ok,
+    (SELECT COUNT(*) FROM cand WHERE MAX(c1, c2) >= 3) AS char_max_ok
 `
 
 /** 当前热榜快照（读 ≤ 8 行）：用来区分「数据不足」与「有数据但没写进去」。 */
@@ -116,9 +123,35 @@ function parseSnapshots(rows, expectedVersion) {
 }
 
 /**
+ * 每个周期的 `其他` 桶票数（没有则为 0）。只用快照行，不碰业务表。
+ *
+ * @param {Array<{key:string,data:string}>} rows
+ * @param {number} expectedVersion
+ * @returns {Record<string, number>}
+ */
+export function snapshotBuckets(rows, expectedVersion) {
+    const buckets = { '24h': 0, week: 0, all: 0 }
+    for (const row of rows) {
+        for (const period of Object.keys(buckets)) {
+            if (row.key !== `trending:v${expectedVersion}:${period}`) continue
+            try {
+                const items = JSON.parse(row.data)
+                if (!Array.isArray(items)) continue
+                buckets[period] = items
+                    .filter((item) => item && item.other === true)
+                    .reduce((sum, item) => sum + (Number(item.count) || 0), 0)
+            } catch {
+                // 坏 JSON 由 diagnose() 单独报，这里不重复炸
+            }
+        }
+    }
+    return buckets
+}
+
+/**
  * 纯函数：把查询结果翻译成结论。
  *
- * @param {{ counts: {v2_saves:number,v2_templates:number,k3_templates:number,k3_candidates:number}, countsRowsRead:number, snapshots: Array<{key:string,data:string}>, snapshotsRowsRead:number }} input
+ * @param {{ counts: {total_candidates:number,v1_ok:number,v2_ok:number,max_ok:number,char_max_ok:number}, countsRowsRead:number, snapshots: Array<{key:string,data:string}>, snapshotsRowsRead:number }} input
  * @param {number} expectedVersion 读端期望的 TRENDING_SNAPSHOT_VERSION
  * @returns {{status: 'insufficient'|'mismatch'|'ok', headline: string, conclusion: string, actions: string[]}}
  */
@@ -176,24 +209,26 @@ export function diagnose(input, expectedVersion) {
         }
     }
 
-    // 2) 有达标候选却没有具名行 → 数据够了但没写进快照。
-    if (counts.k3_candidates > 0 && namedTotal === 0) {
+    // 2) 有达标候选却没有具名行 → 数据够了但没写进快照（最常见：Worker 没部署/没刷新）。
+    if (counts.max_ok > 0 && namedTotal === 0) {
         return {
             status: 'mismatch',
             headline: '口径不一致：有达标候选，但快照里没有具名行',
             conclusion:
-                `按当前口径有 ${counts.k3_candidates} 个候选达到 k=3，` +
-                `但三个周期的快照里具名候选共 ${namedTotal} 行 —— Worker 没跑或写的是另一版口径。`,
+                `分队列 max 口径下有 ${counts.max_ok} 个候选达到 k=3` +
+                `（v1 达标 ${counts.v1_ok} / v2 达标 ${counts.v2_ok}），` +
+                `但三个周期的快照里具名候选共 ${namedTotal} 行 —— Worker 没跑或写的是旧口径（只看 v2）。`,
             actions: [
-                '跑一次刷新（一天最多一次，≈2.73M rows_read）：',
-                '    curl -X POST https://oshigrid.me/api/refresh',
+                '按 DEPLOY-ORDER 0.5 顺序：先部署 Worker，再跑一次刷新，最后确认读端：',
+                '    npx wrangler deploy --config workers/snapshot-refresh/wrangler.toml',
+                '    curl -X POST https://oshigrid.me/api/refresh   # 一天最多一次，≈2.73M rows_read',
                 '    node scripts/check-deploy-consistency.mjs',
             ],
         }
     }
 
-    // 3) 数据不足：还没攒够 k=3 的具名候选。
-    if (counts.k3_candidates === 0) {
+    // 3) 数据不足：连分队列 max 都还没攒够 k=3。
+    if (counts.max_ok === 0) {
         const bucketNote =
             bucketVotes > 0
                 ? `榜单当前只有「其他」合并桶（最高 ${bucketVotes} 票），没有任何达到 3 位独立参与者的具名候选。`
@@ -202,9 +237,8 @@ export function diagnose(input, expectedVersion) {
             status: 'insufficient',
             headline: '数据不足（不是故障）',
             conclusion:
-                `v2 存档 ${counts.v2_saves} 条，覆盖 ${counts.v2_templates} 个模板；` +
-                `达到 k=3 的模板 ${counts.k3_templates} 个，达到 k=3 且 bangumi_id > 0 的候选 ` +
-                `${counts.k3_candidates} 个。${bucketNote}`,
+                `有实体 id 的候选 ${counts.total_candidates} 个；v1 达标 ${counts.v1_ok} 个、` +
+                `v2 达标 ${counts.v2_ok} 个、分队列 max 达标 ${counts.max_ok} 个。${bucketNote}`,
             actions: [
                 '这不是部署问题：继续积累新版本（hash_version = 2）的票即可。',
                 '存量 v1 行在 0008 迁移后永远进不了新口径，不用再等它们。',
@@ -212,12 +246,13 @@ export function diagnose(input, expectedVersion) {
         }
     }
 
-    // 4) 有具名候选 → 正常。
+    // 4) 有达标候选且具名行已在快照里 → 正常。
     return {
         status: 'ok',
         headline: '正常',
         conclusion:
-            `达到 k=3 的候选 ${counts.k3_candidates} 个，快照里具名行共 ${namedTotal} 行` +
+            `分队列 max 达标候选 ${counts.max_ok} 个（v1 ${counts.v1_ok} / v2 ${counts.v2_ok}），` +
+            `其中 character 口径 ${counts.char_max_ok} 个；快照里具名行共 ${namedTotal} 行` +
             (bucketVotes > 0 ? `，「其他」桶最高 ${bucketVotes} 票。` : '。'),
         actions: [],
     }
@@ -297,12 +332,17 @@ function main() {
 
     const totalRowsRead = input.countsRowsRead + input.snapshotsRowsRead
     const verdict = diagnose(input, expectedVersion)
+    const buckets = snapshotBuckets(input.snapshots, expectedVersion)
 
-    console.log(`热榜诊断（口径 v${expectedVersion}）`)
-    console.log(`  v2 存档数                         ${input.counts.v2_saves}`)
-    console.log(`  v2 覆盖模板数                     ${input.counts.v2_templates}`)
-    console.log(`  达 k=3 的模板数                   ${input.counts.k3_templates}`)
-    console.log(`  达 k=3 且 bangumi_id > 0 的候选数 ${input.counts.k3_candidates}`)
+    console.log(`热榜诊断（口径 v${expectedVersion}，k=3）`)
+    console.log(`  有实体 id 的候选总数                ${input.counts.total_candidates}`)
+    console.log(`  v1 独立用户 >= 3 的候选             ${input.counts.v1_ok}`)
+    console.log(`  v2 独立用户 >= 3 的候选             ${input.counts.v2_ok}`)
+    console.log(`  max(v1, v2) >= 3 的候选（发布线）   ${input.counts.max_ok}`)
+    console.log(`  其中 character 口径（热榜实际）     ${input.counts.char_max_ok}`)
+    console.log(
+        `  其他桶票数                         24h ${buckets['24h']} / week ${buckets.week} / all ${buckets.all}`,
+    )
     console.log(
         `  rows_read                         计数 ${input.countsRowsRead} + 快照 ${input.snapshotsRowsRead} = ${totalRowsRead}`,
     )
@@ -314,7 +354,7 @@ function main() {
     if (totalRowsRead > DIAGNOSE_ROWS_BUDGET) {
         console.error(
             `\n✗ rows_read ${totalRowsRead} 超过单次诊断预算 ${DIAGNOSE_ROWS_BUDGET} ` +
-                `（D1 免费额度 5M/天，先别重复跑）`,
+                `（D1 免费额度 5M/天；这条命令是自证用，一天最多一次）`,
         )
         process.exit(2)
     }

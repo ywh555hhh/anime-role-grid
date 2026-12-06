@@ -330,11 +330,18 @@ type StatsBySlot = Record<string, StatsCandidate[]>
  * 1 个真实投票 + 2 个空存档凭空凑满（谓词见 shared/stats-publish.ts）。
  * 与快照 Worker 用同一条谓词，两条路径的发布口径一致。
  *
- * 只统计当前哈希版本（`hash_version = SAVE_HASH_VERSION`）：8389b8b 换过
- * 摘要前缀，同一 IP 升级前/后是两个不同的 user_hash；混在一起数会把一个人
- * 算成两个贡献者，把只有 2 个真实参与者的模板凑到 k=3 发布。
- * 无法重算的历史行（hash_version = 1）显式排除，代价是老模板要等新版本
- * 贡献者攒够门槛，见 README「隐私保护」。
+ * 只统计**两个哈希队列的较大者**，绝不相加：
+ * 8389b8b 换过摘要前缀，同一 IP 升级前/后是两个不同的 user_hash；
+ * `hist` = `hash_version = 1`（0008 之前无法重算的历史行），
+ * `cur` = `hash_version = 2`（当前写入）。把「1 个 v1 + 2 个 v2」相加会得到
+ * 3 —— 那正是 0008 要堵的「同一个人被算两次」。所以门槛判定是
+ * `max(v1 贡献者, v2 贡献者) >= k`，不是 `v1 + v2 >= k`。
+ * 分队列恢复历史数据不会破隐私：v1 的 3 个不同哈希 = 3 个不同出网地址，
+ * 与 0008 之前的口径一致。
+ *
+ * 注意：这里只并了 v1 与当前版本。`SAVE_HASH_VERSION` 再 +1 时必须把 v2 也纳入
+ * max（或者改成和候选级 SQL 一样按 hash_version 分组取 MAX），否则 v2 历史行
+ * 会突然变成「被排除」—— 那是 0008 的老问题换一个版本号重演。
  *
  * 走 idx_saves_template，读取量只与该模板的 saves 数有关。
  * 读快照的请求不会走到这里：只有 ROW miss / 旧格式 / 重算时才查。
@@ -344,16 +351,17 @@ type StatsBySlot = Record<string, StatsCandidate[]>
  */
 async function countContributors(env: Env, templateId: string): Promise<number> {
     const row = await env.DB.prepare(
-        `SELECT COUNT(DISTINCT s.user_hash) AS contributors
+        `SELECT COUNT(DISTINCT CASE WHEN s.hash_version = 1 THEN s.user_hash END) AS hist,
+                COUNT(DISTINCT CASE WHEN ${STATS_HASH_VERSION_PREDICATE} THEN s.user_hash END) AS cur
          FROM saves s
          WHERE s.template_id = ?
-           AND ${STATS_HASH_VERSION_PREDICATE}
            AND ${STATS_CONTRIBUTOR_PREDICATE}`,
     )
         .bind(templateId)
-        .first<{ contributors: number }>()
+        .first<{ hist: number; cur: number }>()
 
-    return Number(row?.contributors ?? 0)
+    // 分队列取 max：两个版本的哈希空间不同，相加会把同一个人算成两个贡献者。
+    return Math.max(Number(row?.hist ?? 0), Number(row?.cur ?? 0))
 }
 
 /**

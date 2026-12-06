@@ -26,6 +26,10 @@
 
 ## 产品结论：上线后站点上几乎看不到统计（**需 Wayne 拍**）
 
+> **已被 0.6 取代（2026-12-06）**：下面的「0.2% / 大面积为空」是 0008 只算 v2 时
+> 的结论。分队列 max 上线后 v1 队列独立达标即可发布，统计与热榜都会恢复内容。
+> 这里保留原文作为当时的决策记录；当前口径与上线顺序看 0.6。
+
 **1. 现状（2026-12-05 实测 D1）**：有数据的模板 **470 个**，其中满足模板级门槛
 （≥3 个当前版本独立贡献者）的只有 **1 个** —— 也就是 **0.2%** 的模板能展示统计。
 热榜同样收窄到「只算当前版本」，因此上线后统计与热榜都会**大面积为空**。
@@ -105,6 +109,47 @@
 
 > 为什么它值得单独一条：**热榜的失败方式是「200 + 空数组」**，不是 500。
 > 没有这个检查，唯一的发现途径是有人打开搜索框发现榜是空的。
+
+---
+
+## 0.6 分队列 k：v1 / v2 各自过门槛，跨队列只取 max（2026-12-06 起）
+
+**口径变更（与 0.5 同一次上线）**：0008 为了堵「同一个人 v1/v2 各算一票」把
+`hash_version = 1` 整段排除，副作用是把 **12,880 个 v1 已达标的具名候选**全部掐死
+（2026-12-06 实测：候选总数 29,778，v1 达标 12,880，v2 达标 **0**）。
+正确的合并不是「相加」也不是「只看新队列」，而是：
+
+```
+contributors = MAX(distinct user_hash where hash_version = 1,
+                   distinct user_hash where hash_version = 2)
+发布条件     = contributors >= k      -- k 仍是 3，没有降
+```
+
+- 聚合 SQL（`buildTemplateStatsSql`、热榜 `TRENDING_SQL`）都按 `hash_version` 分组后取
+  `MAX(users)`；**任何地方都不把两个队列相加**。模板级门槛（`countContributors`、
+  Worker 的模板枚举）同样是分队列取 max。
+- 为什么安全：v1 的 3 个不同哈希 = 3 个不同出网地址（与 0008 之前口径一致）；
+  「同一个人 v1 一票 + v2 一票」落在两个队列各 1 票，`max` 仍是 1。
+- 反向守卫：`tests/cohort-split-k.test.ts`（1v1+2v2 / 3v1 / 3v2 / 2v1+1v2 /
+  同人双队列 / 模板级 / 桶的两个方向）。任何一条在「相加」实现下都会变红。
+- 快照版本**没有**升：旧 v4/`trending:v2` 快照是「更抑制」的结果，不会泄露；
+  Worker `POST /refresh` 会用新口径覆盖。代价是读端可能最多 30 分钟仍看到旧值。
+
+**上线顺序（与 0.5 一致，不要搞反）**：
+
+1. `wrangler deploy` Worker（写 `trending:v2:*`；合并 ≠ 部署）；
+2. `POST /refresh` **一次**（≈2.73M rows_read，一天最多一次）；
+3. 部署 Pages（读端）；
+4. 验证：
+   ```bash
+   node scripts/check-deploy-consistency.mjs
+   node scripts/diagnose-trending.mjs   # 期望 max(v1,v2) 达标 ≈ 12,880
+   curl -s "https://oshigrid.me/api/trending?period=week" | head -c 400
+   ```
+   诊断脚本会打印 `rows_read`（自证查询约 **1.42M**，别进循环）。
+
+> 若诊断的 `max 达标` 与 12,880 差距很大，先怀疑 SQL 写歪（分队列是不是又相加了、
+> 或把 `item_category` 过滤掉了），不要直接去调阈值。
 
 ---
 
@@ -244,6 +289,10 @@ curl -s -o /dev/null -w "%{http_code}\n" "https://oshigrid.me/"
   本轮之前的情况更差（2 个 IP 就能让整表发布、直接看到目标的名字与票数），所以 B 是净改善。
 
 ### 4.5.2 `merged_users >= k` 会不会让桶永远出不来
+
+> **2026-12-06 已被 0.6 节取代**：下面这段「只算 v2 → 桶几乎不可能出现」的结论
+> 是 0008 时期的事实。分队列 max 上线后，v1 队列独立达标即可发布；
+> 本节的数字保留作为历史记录，不再代表当前口径。
 
 - **线上的现实（2026-12-05 实测，`wrangler d1 execute --remote`）：此刻桶几乎不可能出现。**
   `SELECT COUNT(*) FROM (SELECT template_id FROM saves WHERE hash_version = 2 GROUP BY template_id

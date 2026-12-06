@@ -88,7 +88,13 @@ cp .env.example .env
 | `.env` | 只有 `scripts/probe-search.ts`（`import 'dotenv/config'`） | `VITE_BANGUMI_ACCESS_TOKEN`、`VITE_BANGUMI_USER_AGENT` |
 
 - **`PRIVACY_SALT` 必填**：`/api/save` 与 `/api/template/create` 用它加盐哈希 IP，用作匿名统计的去重键。缺失时这两条写入直接 `500` 拒绝（不提供硬编码兜底盐——固定盐等于把 IPv4 哈希变成可穷举）。换盐等于换一套哈希，历史行无法再与新行关联。
-- **哈希版本（`saves.hash_version`）**：统计的贡献者门槛只聚合 `hash_version = 2` 的存档。2026-12 之前写入的行沿用旧摘要（`ip + salt`，随后改为带用途前缀 `oshigrid:ip:save`），同一个 IP 升级前后是两个不同的 `user_hash`；把两套混进 `COUNT(DISTINCT …)` 会把一个人算成两个贡献者，让真实只有 2 人的模板凑满 k=3 被发布。历史行与新哈希无法区分（都是 64 位十六进制），因此统一记为版本 1 并**显式排除**，不重算、不合并：老模板要等 3 个新版本贡献者才恢复发布，这是安全的一侧。换盐/换摘要算法时把 `shared/stats-publish.ts` 的 `SAVE_HASH_VERSION` +1，**同时**把 `STATS_SNAPSHOT_VERSION` 与 `TRENDING_SNAPSHOT_VERSION` 各 +1 —— 快照、边缘缓存键与浏览器 URL 只认**发布版本**，哈希版本变了不会自动失效旧快照。
+- **哈希版本（`saves.hash_version`）**：统计/热榜的贡献者门槛**分队列计数、跨队列取最大值**（2026-12-06 起）。2026-12 之前写入的行沿用旧摘要（`ip + salt`，随后改为带用途前缀 `oshigrid:ip:save`），同一个 IP 升级前后是两个不同的 `user_hash`。把两套混进 `COUNT(DISTINCT …)` 会把一个人算成两个贡献者，让真实只有 2 人的模板凑满 k=3 被发布 —— 所以**任何时候都不相加**：
+  ```
+  contributors = MAX(distinct user_hash where hash_version = 1,
+                     distinct user_hash where hash_version = 2)
+  发布条件     = contributors >= 3
+  ```
+  v1 队列里 3 个不同哈希 = 3 个不同出网地址（与 0008 之前的口径一致），所以历史行重新可用；而「同一个人 v1 一票 + v2 一票」只会落在两个队列各 1 票，`max` 仍是 1，0008 堵的漏洞不会复活。聚合 SQL 按 `hash_version` 分组后取 `MAX(users)`，新增队列只会参与 `MAX`、不可能被加进旧队列。换盐/换摘要算法时把 `shared/stats-publish.ts` 的 `SAVE_HASH_VERSION` +1，**同时**把 `STATS_SNAPSHOT_VERSION` 与 `TRENDING_SNAPSHOT_VERSION` 各 +1 —— 快照、边缘缓存键与浏览器 URL 只认**发布版本**，哈希版本变了不会自动失效旧快照。
 - **统计抑制口径（k-匿名，k=3，两层）**：`/api/stats` 与快照 Worker 共用同一条聚合 SQL（`shared/stats-publish.ts` 的 `buildTemplateStatsSql`），所以不存在「一边按候选抑制、一边按模板发布」。
   - **模板级**：独立贡献者少于 3 人 → 整张表不发布，只返回 `{ suppressed: true, minContributors: 3 }`。
   - **候选级**：通过模板门槛后，逐个候选数它的独立贡献者；不足 3 人的候选不出现名字、不出现自己的票数，按格子合并成一个 `其他` 桶（该行带显式 `other: true` 标记，前端据此把它当汇总行、不当名次也不当分母）。`其他` 只在「并入的票数合计 ≥ 3 **且桶内独立贡献者 ≥ 3**」时出现（一个人在同一格里投多个候选不能把桶凑过门槛，否则同样等于把「这张卡只有 1 个人投」讲出来），只报合计、不报有几个候选；排序仍按票数降序，`其他` 固定在最后。
@@ -97,7 +103,7 @@ cp .env.example .env
   - `其他` 的 `count` 是**票数合计**，不是人数（同一个人投同一格里的多个候选会被逐候选计入）；「合计 3」不等于「3 个人」。相邻快照的这个数会变，所以**不承诺抗差分推断**——只承诺「不出现候选名字/id/图片」与「不报合并了几个候选」。取值理由与量化见 [`docs/CANDIDATE-BUCKET-RISK.md`](./docs/CANDIDATE-BUCKET-RISK.md)。
   - 为什么要候选级：`bangumi_id` / `character_name` 全由客户端提供，不做真实性校验。只按模板抑制的话，知道目标投了哪个模板的人用 2 个 IP 各提交一份带假 id 的存档就能把 3 人门槛填满，再用「总数 − 自己的假票」反推出目标的确切选择；按候选抑制后，假票指向的候选同样只有 1~2 个独立贡献者，一样进不了榜。
   - 快照版本 4 起按这个口径写入；v3 及更早的快照（可能存着 1~2 票的候选）按版本号不匹配全部失效重算，不等 26 小时 TTL。前端请求也带 `v=<快照版本>`（`src/types.ts` 的 `STATS_API_VERSION`，有测试守着与服务端同号），这样换口径时浏览器缓存键也跟着换，不会在 300 秒内继续用旧响应。
-  - **全站热榜（`/api/trending`）用同一条 k 口径，只是聚合维度不同**：热榜没有模板维度，所以逐候选数独立贡献者，不足 3 人的候选不进榜（不出现名字与自己的票数），按周期合并成一条 `其他`（`id`/`image` 为 `null`，`count` 是合计，只在合计 ≥ 3 且桶内独立贡献者 ≥ 3 时出现、固定排最后、不报合并了几个候选）。三个周期（24h / week / all）一律同一规则；某个周期的榜因此只剩 `其他` 一条也算正常（那是数据的真实状态）。快照键与边缘缓存键都带 `TRENDING_SNAPSHOT_VERSION`，旧快照不再被读到 —— 注意部署顺序与统计相反：热榜要**先跑 Worker**（写新键）再上读取端，否则会短暂返回空榜（`200` + `[]`，不是 500）。热榜的贡献者同样**只算当前哈希版本**（`hash_version = 2`）：切换后旧行全部不计，在攒到 3 个新版本贡献者之前热榜会很小甚至为空 —— 这是与统计一致的取舍，不是故障。
+  - **全站热榜（`/api/trending`）用同一条 k 口径，只是聚合维度不同**：热榜没有模板维度，所以逐候选数独立贡献者，不足 3 人的候选不进榜（不出现名字与自己的票数），按周期合并成一条 `其他`（`id`/`image` 为 `null`，`count` 是合计，只在合计 ≥ 3 且桶内独立贡献者 ≥ 3 时出现、固定排最后、不报合并了几个候选）。三个周期（24h / week / all）一律同一规则；某个周期的榜因此只剩 `其他` 一条也算正常（那是数据的真实状态）。快照键与边缘缓存键都带 `TRENDING_SNAPSHOT_VERSION`，旧快照不再被读到 —— 注意部署顺序与统计相反：热榜要**先跑 Worker**（写新键）再上读取端，否则会短暂返回空榜（`200` + `[]`，不是 500）。热榜的贡献者与统计同一条**分队列 max** 规则：v1 队列独立达到 3 人就发布，v1/v2 从不相加（2026-12-06 起；此前只看 v2，把 12,880 个 v1 已达标的具名候选全掐死了）。部署后跑一次 `node scripts/diagnose-trending.mjs` 自证发布线（约 1.42M rows_read，一天最多一次）。
 - **`BANGUMI_TOKEN` 可选**：`/api/search` 转发到 Bangumi 时带上的令牌；留空则走匿名额度，更容易被限流（429）。申请入口：bangumi.tv → 设置 → 个人令牌。
 - **`.env` 里的 `VITE_*` 是旧命名的遗留**：前端只调 `/api/search`，bundle 已不再读 `import.meta.env`，所以不建 `.env` 也能正常 `npm run dev` / `npm run build`；只有跑 `npx tsx scripts/probe-search.ts` 时才用得上（脚本按 `BANGUMI_TOKEN` → `VITE_BANGUMI_ACCESS_TOKEN` 取 token，两个文件都可以用 `export` 方式喂给它）。
 - 只跑 `npm run dev`（纯 vite）时 `/api/*` 由 `vite.config.ts` 代理到线上 `https://oshigrid.me`，本地 Functions 与 `.dev.vars` 都不参与；要改后端请用 `npm run dev:full`。
