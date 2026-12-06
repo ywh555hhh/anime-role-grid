@@ -152,6 +152,10 @@ cp .env.example .env
 [上线顺序（快照格式版本变更）](./docs/DEPLOY-ORDER.md) —— 统计快照
 `STATS_SNAPSHOT_VERSION` 与热榜快照 `TRENDING_SNAPSHOT_VERSION` 的部署方向**相反**
 （统计 Pages 先、热榜 Worker 先），弄反会分别导致「1~2 票候选重新泄露」和「榜变空」。
+合并之后 Worker **必须单独 `wrangler deploy`**（见 0.5 节），部署后用
+`node scripts/check-deploy-consistency.mjs` 验证；热榜为空时先跑
+`node scripts/diagnose-trending.mjs` 分清「数据不足」与「口径不一致」。
+恢复方案（模板热度 / 稳定匿名身份 / 降 k）见 [热榜恢复方案](./docs/TRENDING-OPTIONS.md)。
 
 ## 🔎 手工探针
 

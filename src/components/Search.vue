@@ -589,9 +589,14 @@ onMounted(() => {
 
             </div>
             
-            <div v-else class="text-center py-12 flex flex-col items-center gap-2">
+            <div v-else class="text-center py-12 flex flex-col items-center gap-3">
                  <div class="i-carbon-chart-line text-4xl text-gray-200" />
-                 <p class="text-gray-400 text-xs">暂无数据，快去创造趋势！</p>
+                 <p class="text-gray-500 text-xs leading-relaxed max-w-xs">
+                     榜单正在积累数据：同一个角色需要至少 3 位独立参与者投过才会显示，这样没人能从榜上看出某个人选了谁。
+                 </p>
+                 <p class="text-gray-400 text-[11px]">
+                     热榜先看周榜 / 总榜；模板榜在模板库里，按使用量排。
+                 </p>
             </div>
             <div class="h-px bg-gray-100 my-6" />
         </div>
