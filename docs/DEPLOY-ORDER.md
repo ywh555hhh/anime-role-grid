@@ -65,6 +65,49 @@
 
 ---
 
+## 0.5 合并之后还要做什么（**合并 ≠ 部署**）
+
+> 2026-12-06 的真实事故：PR #11 / #12 合进 master 后，Pages 自动上线了**新读端**，
+> 但快照 Worker（`workers/snapshot-refresh`）是**独立部署**的，没人跑 `wrangler deploy`。
+> 结果 Worker 一直写旧键 `trending:<period>`，读端一直查 `trending:v2:<period>`：
+> 部署日志、CI、测试全绿，用户看到的是**永久空榜**。
+
+合并进 master 之后，**依次**做完这三件事才算上线：
+
+1. **Pages：自动。** 合并即触发构建，前端 + `functions/`（Pages Functions）一起生效。
+   不需要手动操作，但要看构建成功。
+2. **Worker：必须手动 `wrangler deploy`。** 它不在 Pages 的构建里，改了多少次
+   `workers/snapshot-refresh/` 都不会因为合并而生效：
+
+   ```bash
+   npx wrangler deploy --config workers/snapshot-refresh/wrangler.toml
+   ```
+
+3. **跑一轮刷新 + 验证键前缀。** 光部署不跑，新键还是不存在的：
+
+   ```bash
+   # 触发快照刷新（幂等，INSERT OR REPLACE；注意一次 ≈ 2.73M rows_read，一天最多一次）
+   curl -X POST https://oshigrid.me/api/refresh
+
+   # 一条命令验证「Worker 与读端是不是同一个版本」
+   node scripts/check-deploy-consistency.mjs
+   ```
+
+`scripts/check-deploy-consistency.mjs` 的判据（只读 `snapshot_cache`，`rows_read` ≤ 10）：
+
+| 看到的键 | 含义 | 该做什么 |
+| --- | --- | --- |
+| 只有 `trending:v<当前>:{24h,week,all}` | 一致 | 无事 |
+| 旧键 `trending:<period>` 比新键**更新** | Worker 没升级 | `wrangler deploy` 后 `POST /refresh` |
+| 旧键比新键**更旧** | 历史遗留，读端不读它 | 确认 Worker 已是新版本后删掉旧键（脚本会打印 `DELETE` 命令） |
+| 出现别的版本前缀（如 `v1`） | 读写两侧版本号没对齐 | 对齐 `TRENDING_SNAPSHOT_VERSION` 后重新部署两侧 |
+| 缺某个周期的当前版本键 | 该周期 `/api/trending` 必为空数组 | 部署 Worker 并 `POST /refresh` |
+
+> 为什么它值得单独一条：**热榜的失败方式是「200 + 空数组」**，不是 500。
+> 没有这个检查，唯一的发现途径是有人打开搜索框发现榜是空的。
+
+---
+
 ## 1. 顺序（两条，方向相反，不要合并成一步）
 
 ### 1.1 统计（`/api/stats`）：**Pages 先，Worker 后**
@@ -376,6 +419,8 @@ npx wrangler d1 execute anime-grid-db --remote --json --command \
 - [ ] `npm run build` 绿
 - [ ] `npx vitest run` 全绿
 - [ ] `npm run check` 绿（schema 与迁移一致）
+- [ ] **Worker 已单独 `wrangler deploy`**（合并不会部署它，见 0.5 节）
+- [ ] `node scripts/check-deploy-consistency.mjs` 绿（新旧键不并存、三个周期齐全）
 - [ ] `git log --oneline origin/master..HEAD` 里的改动都在测试覆盖内（新增口径有反向守卫）
 - [ ] 热榜：Worker 已跑、`trending:v2:*` 三行都在
 - [ ] Pages 部署完成，`/api/stats/*` 返回 `X-Stats-Source: ROW|COMPUTED`
