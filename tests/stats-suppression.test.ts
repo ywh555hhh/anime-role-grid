@@ -111,8 +111,9 @@ function makeEnv(options: DbOptions = {}): { env: { DB: unknown }; calls: DbCall
                     return {
                         async first() {
                             if (sql.includes('statistics_cache')) return options.snapshot ?? null
-                            if (/COUNT\(DISTINCT\s+(?:\w+\.)?user_hash\)/i.test(sql)) {
-                                return { contributors: options.contributors ?? 1 }
+                            // 分队列 k：countContributors 现在返回 hist/cur 两列，取 max
+                            if (/COUNT\(DISTINCT\s+(?:CASE WHEN|(?:\w+\.)?user_hash)/i.test(sql)) {
+                                return { hist: 0, cur: options.contributors ?? 1, contributors: options.contributors ?? 1 }
                             }
                             if (sql.includes('custom_templates')) {
                                 return options.exists ? { found: 1 } : null

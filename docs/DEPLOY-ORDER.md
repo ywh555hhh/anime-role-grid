@@ -26,6 +26,10 @@
 
 ## 产品结论：上线后站点上几乎看不到统计（**需 Wayne 拍**）
 
+> **已被 0.6 取代（2026-12-06）**：下面的「0.2% / 大面积为空」是 0008 只算 v2 时
+> 的结论。分队列 max 上线后 v1 队列独立达标即可发布，统计与热榜都会恢复内容。
+> 这里保留原文作为当时的决策记录；当前口径与上线顺序看 0.6。
+
 **1. 现状（2026-12-05 实测 D1）**：有数据的模板 **470 个**，其中满足模板级门槛
 （≥3 个当前版本独立贡献者）的只有 **1 个** —— 也就是 **0.2%** 的模板能展示统计。
 热榜同样收窄到「只算当前版本」，因此上线后统计与热榜都会**大面积为空**。
@@ -62,6 +66,90 @@
 
 **不需要跑迁移**：本轮没有 schema 变化（`其他` 就是普通行/普通候选条目）。
 `0007` / `0008` 早已在线上库应用过，`npm run check` 保证 `schema.sql` 与迁移一致。
+
+---
+
+## 0.5 合并之后还要做什么（**合并 ≠ 部署**）
+
+> 2026-12-06 的真实事故：PR #11 / #12 合进 master 后，Pages 自动上线了**新读端**，
+> 但快照 Worker（`workers/snapshot-refresh`）是**独立部署**的，没人跑 `wrangler deploy`。
+> 结果 Worker 一直写旧键 `trending:<period>`，读端一直查 `trending:v2:<period>`：
+> 部署日志、CI、测试全绿，用户看到的是**永久空榜**。
+
+合并进 master 之后，**依次**做完这三件事才算上线：
+
+1. **Pages：自动。** 合并即触发构建，前端 + `functions/`（Pages Functions）一起生效。
+   不需要手动操作，但要看构建成功。
+2. **Worker：必须手动 `wrangler deploy`。** 它不在 Pages 的构建里，改了多少次
+   `workers/snapshot-refresh/` 都不会因为合并而生效：
+
+   ```bash
+   npx wrangler deploy --config workers/snapshot-refresh/wrangler.toml
+   ```
+
+3. **跑一轮刷新 + 验证键前缀。** 光部署不跑，新键还是不存在的：
+
+   ```bash
+   # 触发快照刷新（幂等，INSERT OR REPLACE；注意一次 ≈ 2.73M rows_read，一天最多一次）
+   curl -X POST https://oshigrid.me/api/refresh
+
+   # 一条命令验证「Worker 与读端是不是同一个版本」
+   node scripts/check-deploy-consistency.mjs
+   ```
+
+`scripts/check-deploy-consistency.mjs` 的判据（只读 `snapshot_cache`，`rows_read` ≤ 10）：
+
+| 看到的键 | 含义 | 该做什么 |
+| --- | --- | --- |
+| 只有 `trending:v<当前>:{24h,week,all}` | 一致 | 无事 |
+| 旧键 `trending:<period>` 比新键**更新** | Worker 没升级 | `wrangler deploy` 后 `POST /refresh` |
+| 旧键比新键**更旧** | 历史遗留，读端不读它 | 确认 Worker 已是新版本后删掉旧键（脚本会打印 `DELETE` 命令） |
+| 出现别的版本前缀（如 `v1`） | 读写两侧版本号没对齐 | 对齐 `TRENDING_SNAPSHOT_VERSION` 后重新部署两侧 |
+| 缺某个周期的当前版本键 | 该周期 `/api/trending` 必为空数组 | 部署 Worker 并 `POST /refresh` |
+
+> 为什么它值得单独一条：**热榜的失败方式是「200 + 空数组」**，不是 500。
+> 没有这个检查，唯一的发现途径是有人打开搜索框发现榜是空的。
+
+---
+
+## 0.6 分队列 k：v1 / v2 各自过门槛，跨队列只取 max（2026-12-06 起）
+
+**口径变更（与 0.5 同一次上线）**：0008 为了堵「同一个人 v1/v2 各算一票」把
+`hash_version = 1` 整段排除，副作用是把 **12,880 个 v1 已达标的具名候选**全部掐死
+（2026-12-06 实测：候选总数 29,778，v1 达标 12,880，v2 达标 **0**）。
+正确的合并不是「相加」也不是「只看新队列」，而是：
+
+```
+contributors = MAX(distinct user_hash where hash_version = 1,
+                   distinct user_hash where hash_version = 2)
+发布条件     = contributors >= k      -- k 仍是 3，没有降
+```
+
+- 聚合 SQL（`buildTemplateStatsSql`、热榜 `TRENDING_SQL`）都按 `hash_version` 分组后取
+  `MAX(users)`；**任何地方都不把两个队列相加**。模板级门槛（`countContributors`、
+  Worker 的模板枚举）同样是分队列取 max。
+- 为什么安全：v1 的 3 个不同哈希 = 3 个不同出网地址（与 0008 之前口径一致）；
+  「同一个人 v1 一票 + v2 一票」落在两个队列各 1 票，`max` 仍是 1。
+- 反向守卫：`tests/cohort-split-k.test.ts`（1v1+2v2 / 3v1 / 3v2 / 2v1+1v2 /
+  同人双队列 / 模板级 / 桶的两个方向）。任何一条在「相加」实现下都会变红。
+- 快照版本**没有**升：旧 v4/`trending:v2` 快照是「更抑制」的结果，不会泄露；
+  Worker `POST /refresh` 会用新口径覆盖。代价是读端可能最多 30 分钟仍看到旧值。
+
+**上线顺序（与 0.5 一致，不要搞反）**：
+
+1. `wrangler deploy` Worker（写 `trending:v2:*`；合并 ≠ 部署）；
+2. `POST /refresh` **一次**（≈2.73M rows_read，一天最多一次）；
+3. 部署 Pages（读端）；
+4. 验证：
+   ```bash
+   node scripts/check-deploy-consistency.mjs
+   node scripts/diagnose-trending.mjs   # 期望 max(v1,v2) 达标 ≈ 12,880
+   curl -s "https://oshigrid.me/api/trending?period=week" | head -c 400
+   ```
+   诊断脚本会打印 `rows_read`（自证查询约 **1.42M**，别进循环）。
+
+> 若诊断的 `max 达标` 与 12,880 差距很大，先怀疑 SQL 写歪（分队列是不是又相加了、
+> 或把 `item_category` 过滤掉了），不要直接去调阈值。
 
 ---
 
@@ -201,6 +289,10 @@ curl -s -o /dev/null -w "%{http_code}\n" "https://oshigrid.me/"
   本轮之前的情况更差（2 个 IP 就能让整表发布、直接看到目标的名字与票数），所以 B 是净改善。
 
 ### 4.5.2 `merged_users >= k` 会不会让桶永远出不来
+
+> **2026-12-06 已被 0.6 节取代**：下面这段「只算 v2 → 桶几乎不可能出现」的结论
+> 是 0008 时期的事实。分队列 max 上线后，v1 队列独立达标即可发布；
+> 本节的数字保留作为历史记录，不再代表当前口径。
 
 - **线上的现实（2026-12-05 实测，`wrangler d1 execute --remote`）：此刻桶几乎不可能出现。**
   `SELECT COUNT(*) FROM (SELECT template_id FROM saves WHERE hash_version = 2 GROUP BY template_id
@@ -376,6 +468,8 @@ npx wrangler d1 execute anime-grid-db --remote --json --command \
 - [ ] `npm run build` 绿
 - [ ] `npx vitest run` 全绿
 - [ ] `npm run check` 绿（schema 与迁移一致）
+- [ ] **Worker 已单独 `wrangler deploy`**（合并不会部署它，见 0.5 节）
+- [ ] `node scripts/check-deploy-consistency.mjs` 绿（新旧键不并存、三个周期齐全）
 - [ ] `git log --oneline origin/master..HEAD` 里的改动都在测试覆盖内（新增口径有反向守卫）
 - [ ] 热榜：Worker 已跑、`trending:v2:*` 三行都在
 - [ ] Pages 部署完成，`/api/stats/*` 返回 `X-Stats-Source: ROW|COMPUTED`

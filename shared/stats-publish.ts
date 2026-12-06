@@ -162,7 +162,16 @@ export function shouldSuppressStats(contributors: number): boolean {
  * 的「不可能不同口径」。
  *
  * 口径（见文件头）：
- *   - 只算当前哈希版本、只算 `bangumi_id > 0` 的条目（与模板级门槛的谓词一致）；
+ *   - 只算 `bangumi_id > 0` 的条目（与模板级门槛的谓词一致），且只算
+ *     `hash_version` 属于「可发布队列」的行（见下面的分队列规则）；
+ *   - **分队列计数、永不跨队列相加**：`hash_version = 1`（0008 之前的历史行）
+ *     与 `hash_version = 2`（当前行）是两个独立的哈希命名空间。同一份摘要在两个
+ *     版本里必然不同（8389b8b 换了前缀），把两列相加会把「同一个人」算成两个
+ *     贡献者 —— 这正是 0008 要堵的漏洞。正确的合并方式是**取各队列的最大值**：
+ *       contributors = MAX(u1, u2)
+ *     v1 队列里 3 个不同哈希 = 3 个不同出网地址（与 0008 之前的口径一致），
+ *     所以恢复 v1 不会把「1 人 + 1 假票」变成 3 人：两个队列各自独立过 k，
+ *     跨队列永远不相加。
  *   - 候选的键是**Bangumi 实体**（`slot_label + item_category + bangumi_id`），
  *     不是客户端传来的名字：按名字分组时，两个不同 id 的同名实体（2 票 + 1 票）
  *     会被并成一组算作 3 票，于是那个只有 1 人的实体连它的 id/名字一起被发布，
@@ -170,17 +179,22 @@ export function shouldSuppressStats(contributors: number): boolean {
  *     几组各自不足 k 而被过度抑制 —— 两个方向都不对，所以键必须是实体 id。
  *     名字/图片取组内 `MAX(...)`（服务端没有可信元数据可查，见 backlog 的 A 方案），
  *     因此同名不同 id 会各自成行、各自过门槛。
- *   - 每个候选的票数 = `COUNT(DISTINCT s.user_hash)`；
+ *   - 每个候选的票数 = `MAX(各哈希队列的 COUNT(DISTINCT user_hash))`（**不是求和**）；
  *   - 票数 >= k 的候选按票数降序取前 `topPerSlot` 个；
  *   - 票数 < k 的候选不出现，按格子把票数合计成一个 `其他` 行；该行只在
  *     **合计 >= k 且桶内独立贡献者 >= k** 时出现（见下），且排在所在格子的最后
- *     （外层的 `ORDER BY is_other`）。
+ *     （外层的 `ORDER BY is_other`）。两个数也都是「各队列先各自汇总、再取最大值」：
+ *     `SUM` 只在单个哈希队列内做，跨队列只取 max，从不相加。
  *   - 桶为什么要两个条件：一个人可以在同一个格子里投多个候选（客户端能这么发，
  *     模板槽位也可能重名），`SUM(votes)` 会把同一个人按候选重复累加，于是
  *     「1 个人投了 3 个候选」能凑出 `其他: 3`，等于把「这一格只有 1 个人在投」
  *     换个说法讲出来。所以展示仍用合计（票数语义），准入额外要求
- *     `COUNT(DISTINCT user_hash) >= k`。两个数都从同一份「候选 × 用户」中间结果
+ *     `MAX(队列内独立贡献者) >= k`。两个数都从同一份「候选 × 用户」中间结果
  *     算出来，**不额外扫一遍表**。
+ *
+ * 为什么用「按 hash_version 分组后取 MAX」而不是硬编码 u1/u2：
+ * 这样换到 `hash_version = 3` 时不需要再改一遍 SQL —— 每个版本天然是一个独立
+ * 队列，新增队列只会参与 MAX，不可能被加进旧队列。
  *
  * 调用方只需 `.bind(templateId)`；`topPerSlot` 与 k 都在构造时以字面量写入
  * （两者都是本文件的常量，不是外部输入）。
@@ -188,34 +202,46 @@ export function shouldSuppressStats(contributors: number): boolean {
 export function buildTemplateStatsSql(topPerSlot: number = STATS_TOP_PER_SLOT): string {
     return `
     WITH per_cand_user AS MATERIALIZED (
-        -- 一次扫描就落到「候选 × 用户」粒度：一个 user 一行，因此后面的 COUNT(*)
-        -- 就是 COUNT(DISTINCT user_hash)，而同一个用户投多个候选时会保留多行 ——
-        -- 这正是下面 其他 桶要判「是不是同一个人凑出来的」所需的原始信息。
+        -- 一次扫描就落到「候选 × 用户 × 哈希队列」粒度：同一队列里一个 user 一行，
+        -- 因此后面的 COUNT(*) 就是该队列的 COUNT(DISTINCT user_hash)；同一个用户
+        -- 投多个候选时会保留多行 —— 这正是下面 其他 桶要判「是不是同一个人凑出来
+        -- 的」所需的原始信息。
         SELECT i.slot_label          AS slot,
                i.item_category       AS cat,
                i.bangumi_id          AS bid,
                s.user_hash           AS uh,
+               s.hash_version        AS hv,
                MAX(i.character_name) AS cname,
                MAX(i.img_url)        AS img
         FROM saves s
         JOIN save_items i ON i.save_id = s.id
         WHERE s.template_id = ?
-          AND ${STATS_HASH_VERSION_PREDICATE}
           AND i.bangumi_id IS NOT NULL AND i.bangumi_id > 0
           -- schema 允许 user_hash 为 NULL（早期行），GROUP BY 会为它留一组，
           -- 而 COUNT(*) 会把这一组算成一票 —— 那等于给候选凭空加一个贡献者。
           -- 旧的 COUNT(DISTINCT user_hash) 天然忽略 NULL，这里必须显式排除。
           AND s.user_hash IS NOT NULL
-        GROUP BY i.slot_label, i.item_category, i.bangumi_id, s.user_hash
+        GROUP BY i.slot_label, i.item_category, i.bangumi_id, s.user_hash, s.hash_version
+    ),
+    cand_cohort AS (
+        -- 每个「候选 × 哈希队列」的独立贡献者数。**任何跨队列的相加都不允许**，
+        -- 下一层只允许 MAX。
+        SELECT slot, cat, bid, hv,
+               MAX(cname) AS cname,
+               MAX(img)   AS img,
+               COUNT(*)   AS users
+        FROM per_cand_user
+        GROUP BY slot, cat, bid, hv
     ),
     agg AS (
         -- 按实体聚合（而不是按客户端给的名字）：同名不同 id 不能共用门槛。
         -- item_category 也在键里：character / subject 的 id 是两套命名空间。
+        -- votes = 各哈希队列贡献者数的最大值，永不求和。
         SELECT slot, cat, bid,
                MAX(cname) AS cname,
                MAX(img)   AS img,
-               COUNT(*)   AS votes
-        FROM per_cand_user
+               MAX(users) AS votes
+        FROM cand_cohort
         GROUP BY slot, cat, bid
     ),
     published AS (
@@ -228,19 +254,31 @@ export function buildTemplateStatsSql(topPerSlot: number = STATS_TOP_PER_SLOT): 
                ROW_NUMBER() OVER (PARTITION BY slot ORDER BY votes DESC, cname ASC) AS rn
         FROM published
     ),
+    merged_cohort AS (
+        -- 被抑制候选按「格子 × 队列」汇总：SUM 只在队列内部做。
+        SELECT c.slot AS slot, c.hv AS hv, SUM(c.users) AS votes
+        FROM cand_cohort c
+        JOIN agg a ON a.slot = c.slot AND a.bid = c.bid AND a.cat IS c.cat
+        WHERE a.votes < ${STATS_MIN_CONTRIBUTORS}
+        GROUP BY c.slot, c.hv
+    ),
     merged AS (
-        SELECT slot, SUM(votes) AS votes
-        FROM agg
-        WHERE votes < ${STATS_MIN_CONTRIBUTORS}
+        SELECT slot, MAX(votes) AS votes
+        FROM merged_cohort
         GROUP BY slot
     ),
     merged_users AS (
-        -- 桶内独立贡献者：同一个 user 投多个被抑制候选只算一个人。
-        SELECT p.slot AS slot, COUNT(DISTINCT p.uh) AS contributors
+        -- 桶内独立贡献者：同一个 user 投多个被抑制候选只算一个人，且按队列分开数。
+        SELECT p.slot AS slot, p.hv AS hv, COUNT(DISTINCT p.uh) AS contributors
         FROM per_cand_user p
         JOIN agg a ON a.slot = p.slot AND a.bid = p.bid AND a.cat IS p.cat
         WHERE a.votes < ${STATS_MIN_CONTRIBUTORS}
-        GROUP BY p.slot
+        GROUP BY p.slot, p.hv
+    ),
+    merged_users_pick AS (
+        SELECT slot, MAX(contributors) AS contributors
+        FROM merged_users
+        GROUP BY slot
     )
     SELECT slot, cname, bid, img, votes, 0 AS is_other, rn AS ord
     FROM ranked
@@ -249,7 +287,7 @@ export function buildTemplateStatsSql(topPerSlot: number = STATS_TOP_PER_SLOT): 
     SELECT m.slot, '${STATS_OTHER_BUCKET_LABEL}' AS cname, NULL AS bid, NULL AS img, m.votes,
            1 AS is_other, 0 AS ord
     FROM merged m
-    JOIN merged_users u ON u.slot = m.slot
+    JOIN merged_users_pick u ON u.slot = m.slot
     WHERE m.votes >= ${STATS_MIN_CONTRIBUTORS}
       AND u.contributors >= ${STATS_MIN_CONTRIBUTORS}
     ORDER BY is_other ASC, slot ASC, ord ASC`;

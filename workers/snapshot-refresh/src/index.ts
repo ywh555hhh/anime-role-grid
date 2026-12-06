@@ -118,14 +118,22 @@ const TRENDING_WINDOW_COLUMN = {
  * 实测（生产真实数据，含 12h 的 4 周期版本）：返回 119 行，读取 1,820,445 行，2.9 秒。
  * 每多一个周期就多一次 COUNT(DISTINCT)（实测约 +30%），所以 12h 被移除了 ——
  * 移除后预期约 1.4M 行。
+ *
+ * **分队列 k（2026-12-06）**：候选的贡献者数按 `hash_version` 分成独立队列，
+ * 每个周期取各队列的最大值，**永不跨队列相加**。
+ *   - v1 的 3 个不同哈希 = 3 个不同出网地址，与 0008 之前的口径一致；
+ *   - 「同一个人 v1 一票 + v2 一票」不会被当成 2 个人（max 只取较大队列）；
+ *   - 0008 只按 v2 计数，把 12,880 个 v1 已达标的候选全掐死了。
+ * 这与 `/api/stats` 的 `buildTemplateStatsSql` 是同一条规则，只是聚合维度不同。
  */
 const TRENDING_SQL = `
 WITH per_cand_user AS MATERIALIZED (
-    -- 一次扫描落到「候选 × 用户」粒度：SUM(in24h) 就是 24h 的独立贡献者数，
-    -- 而同一用户投多个候选会保留多行 —— 下面 hidden 要用它判「桶是不是同一个人
-    -- 投多个候选凑出来的」。
+    -- 一次扫描落到「候选 × 用户 × 哈希队列」粒度：同一队列里 SUM(in24h) 就是
+    -- 24h 的独立贡献者数，而同一用户投多个候选会保留多行 —— 下面 hidden 要用它
+    -- 判「桶是不是同一个人投多个候选凑出来的」。
     SELECT si.bangumi_id AS id,
            s.user_hash   AS uh,
+           s.hash_version AS hv,
            MAX(CASE WHEN s.created_at > strftime('%s','now') - 86400  THEN 1 ELSE 0 END) AS in24h,
            MAX(CASE WHEN s.created_at > strftime('%s','now') - 604800 THEN 1 ELSE 0 END) AS inWeek,
            MAX(si.character_name) AS name,
@@ -133,44 +141,73 @@ WITH per_cand_user AS MATERIALIZED (
     FROM save_items si
     JOIN saves s ON si.save_id = s.id
     WHERE si.item_category = 'character'
-      -- 与 /api/stats 同口径：只算当前哈希版本（新旧前缀的同一 IP 会是两个不同的
-      -- user_hash，混算等于把一个人算成两个贡献者）。
-      AND ${STATS_HASH_VERSION_PREDICATE}
       -- schema 允许早期行的 user_hash 为 NULL；SUM(in24h) 会把这类行算成 1 票。
       AND s.user_hash IS NOT NULL
       -- 没有 Bangumi id 的条目既不能上榜，也不能进 其他 桶的合计：
       -- 否则 hidden_votes 会多算，而 hidden_users 又 join 不上它（口径撕裂）。
       AND si.bangumi_id IS NOT NULL AND si.bangumi_id > 0
-    GROUP BY si.bangumi_id, s.user_hash
+    GROUP BY si.bangumi_id, s.user_hash, s.hash_version
 ),
-agg AS (
-    SELECT id,
+cand_cohort AS (
+    -- 每个「候选 × 哈希队列」的计数：SUM/COUNT 只在单一队列内做。
+    SELECT id, hv,
            MAX(name)  AS name,
            MAX(image) AS image,
            SUM(in24h) AS c24h,
            SUM(inWeek) AS cWeek,
            COUNT(*)   AS cAll
     FROM per_cand_user
+    GROUP BY id, hv
+),
+agg AS (
+    -- 各队列取最大值，**永不跨队列相加**（跨版本相加 = 把同一个人算两次）。
+    SELECT id,
+           MAX(name)  AS name,
+           MAX(image) AS image,
+           MAX(c24h)  AS c24h,
+           MAX(cWeek) AS cWeek,
+           MAX(cAll)  AS cAll
+    FROM cand_cohort
     GROUP BY id
 ),
--- 候选级抑制：与 /api/stats 同一条 k 口径（c 列 = 独立贡献者数）。
+-- 候选级抑制：与 /api/stats 同一条 k 口径（c 列 = 各队列的较大者）。
 -- 每个周期都把「1 <= 票数 < k」的候选的票数合计（s 列）与**独立贡献者数**（u 列）
 -- 一起算出来：只有两者都 >= k 才发布 其他，否则「1 个人投 3 个候选」能凑出
 -- 其他: 3，等于把「只有 1 个人在投」换个说法讲出来。
-hidden_votes AS (
-    -- 票数合计只在候选粒度上求和（跟用户行 join 会把每个候选重复计票）
-    SELECT SUM(CASE WHEN c24h >= 1 AND c24h < ${STATS_MIN_CONTRIBUTORS} THEN c24h ELSE 0 END) AS s24h,
-           SUM(CASE WHEN cWeek >= 1 AND cWeek < ${STATS_MIN_CONTRIBUTORS} THEN cWeek ELSE 0 END) AS sWeek,
-           SUM(CASE WHEN cAll  >= 1 AND cAll  < ${STATS_MIN_CONTRIBUTORS} THEN cAll  ELSE 0 END) AS sAll
-    FROM agg
+-- 两个数都先按队列各算各的，最后只取 max（跨队列相加就是 0008 要堵的漏洞）。
+hidden_cohort_votes AS (
+    -- 票数合计只在「候选 × 队列」粒度上求和（跟用户行 join 会把每个候选重复计票）
+    SELECT c.hv AS hv,
+           SUM(CASE WHEN a.c24h >= 1 AND a.c24h < ${STATS_MIN_CONTRIBUTORS} THEN c.c24h ELSE 0 END) AS s24h,
+           SUM(CASE WHEN a.cWeek >= 1 AND a.cWeek < ${STATS_MIN_CONTRIBUTORS} THEN c.cWeek ELSE 0 END) AS sWeek,
+           SUM(CASE WHEN a.cAll  >= 1 AND a.cAll  < ${STATS_MIN_CONTRIBUTORS} THEN c.cAll  ELSE 0 END) AS sAll
+    FROM cand_cohort c
+    JOIN agg a ON a.id = c.id
+    WHERE a.c24h < ${STATS_MIN_CONTRIBUTORS}
+       OR a.cWeek < ${STATS_MIN_CONTRIBUTORS}
+       OR a.cAll  < ${STATS_MIN_CONTRIBUTORS}
+    GROUP BY c.hv
 ),
-hidden_users AS (
-    -- 独立贡献者数：同一个人投多个被抑制候选只算一个人
-    SELECT COUNT(DISTINCT CASE WHEN a.c24h >= 1 AND a.c24h < ${STATS_MIN_CONTRIBUTORS} AND p.in24h = 1 THEN p.uh END) AS u24h,
+hidden_votes AS (
+    SELECT MAX(s24h) AS s24h, MAX(sWeek) AS sWeek, MAX(sAll) AS sAll
+    FROM hidden_cohort_votes
+),
+hidden_users_cohort AS (
+    -- 独立贡献者数：同一个人投多个被抑制候选只算一个人，且按队列分开数
+    SELECT p.hv AS hv,
+           COUNT(DISTINCT CASE WHEN a.c24h >= 1 AND a.c24h < ${STATS_MIN_CONTRIBUTORS} AND p.in24h = 1 THEN p.uh END) AS u24h,
            COUNT(DISTINCT CASE WHEN a.cWeek >= 1 AND a.cWeek < ${STATS_MIN_CONTRIBUTORS} AND p.inWeek = 1 THEN p.uh END) AS uWeek,
            COUNT(DISTINCT CASE WHEN a.cAll  >= 1 AND a.cAll  < ${STATS_MIN_CONTRIBUTORS} THEN p.uh END) AS uAll
     FROM per_cand_user p
     JOIN agg a ON a.id = p.id
+    WHERE a.c24h < ${STATS_MIN_CONTRIBUTORS}
+       OR a.cWeek < ${STATS_MIN_CONTRIBUTORS}
+       OR a.cAll  < ${STATS_MIN_CONTRIBUTORS}
+    GROUP BY p.hv
+),
+hidden_users AS (
+    SELECT MAX(u24h) AS u24h, MAX(uWeek) AS uWeek, MAX(uAll) AS uAll
+    FROM hidden_users_cohort
 )
 SELECT 0 AS is_other, id, name, image, c24h, cWeek, cAll,
        NULL AS u24h, NULL AS uWeek, NULL AS uAll
@@ -363,22 +400,32 @@ async function refreshStats(
     db: D1Database,
     maxTemplates: number,
 ): Promise<{ templates: number }> {
-    const { results: templates } = await db
+    const { results: templateRows } = await db
         .prepare(
-            // 贡献者只算「至少有一条 bangumi_id > 0 条目」且哈希版本为当前的存档：
-            // 空存档（/api/save 接受 items: []）不能把抑制门槛凑满；旧哈希版本
-            // 可能与新版本指向同一个人，混算会凭空多出一个贡献者。
-            // 谓词与 functions/api/stats 共用 shared/stats-publish.ts 的同一条。
+            // 贡献者只算「至少有一条 bangumi_id > 0 条目」的存档：
+            // 空存档（/api/save 接受 items: []）不能把抑制门槛凑满。
+            // 历史/当前哈希版本**分队列计数**，门槛取两者最大值：把 v1 与 v2
+            // 相加会把同一个人算成两个贡献者（详见 shared/stats-publish.ts 与
+            // functions/api/stats 的 countContributors）。
+            // 谓词与读端共用 shared/stats-publish.ts 的同一条。
             `SELECT s.template_id,
                     COUNT(*) AS saves,
-                    COUNT(DISTINCT CASE WHEN ${STATS_HASH_VERSION_PREDICATE} AND ${STATS_CONTRIBUTOR_PREDICATE} THEN s.user_hash END) AS contributors
+                    COUNT(DISTINCT CASE WHEN s.hash_version = 1 AND ${STATS_CONTRIBUTOR_PREDICATE} THEN s.user_hash END) AS hist,
+                    COUNT(DISTINCT CASE WHEN ${STATS_HASH_VERSION_PREDICATE} AND ${STATS_CONTRIBUTOR_PREDICATE} THEN s.user_hash END) AS cur
              FROM saves s
              GROUP BY s.template_id
              ORDER BY saves DESC
              LIMIT ?`,
         )
         .bind(maxTemplates)
-        .all<{ template_id: string; saves: number; contributors: number }>();
+        .all<{ template_id: string; saves: number; hist: number; cur: number }>()
+
+    const templates = templateRows.map((row) => ({
+        template_id: row.template_id,
+        saves: row.saves,
+        // 分队列取 max，绝不相加
+        contributors: Math.max(Number(row.hist ?? 0), Number(row.cur ?? 0)),
+    }))
 
     const now = Math.floor(Date.now() / 1000);
     const cacheWrites: D1PreparedStatement[] = [];
