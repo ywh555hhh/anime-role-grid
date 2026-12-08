@@ -80,9 +80,7 @@ interface VideoConfig {
     labelFontSize: number
 }
 
-const baseline: Baseline = JSON.parse(
-    readFileSync('tests/fixtures/pixel-spec.baseline.json', 'utf8'),
-)
+const baseline: Baseline = JSON.parse(readFileSync('tests/fixtures/pixel-spec.baseline.json', 'utf8'))
 
 describe('pixelSpec：抽取前后逐字节等价', () => {
     it('常量契约：与抽取前源码字面量一致', () => {
@@ -146,11 +144,8 @@ describe('pixelSpec：抽取前后逐字节等价', () => {
                 { showName: false, variant: 'challenge' as const, hasQR: true },
             ].map((opt) => {
                 const nameHeight = opt.showName ? LABEL_HEIGHT : 0
-                const watermarkHeight = opt.hasQR
-                    ? PIXEL_QR_WATERMARK_HEIGHT
-                    : PIXEL_WATERMARK_HEIGHT
-                const titleHeight =
-                    opt.variant === 'challenge' ? PIXEL_CHALLENGE_TITLE_HEIGHT : PIXEL_TITLE_HEIGHT
+                const watermarkHeight = opt.hasQR ? PIXEL_QR_WATERMARK_HEIGHT : PIXEL_WATERMARK_HEIGHT
+                const titleHeight = opt.variant === 'challenge' ? PIXEL_CHALLENGE_TITLE_HEIGHT : PIXEL_TITLE_HEIGHT
                 return {
                     kind: 'image' as const,
                     templateId: t.id,
@@ -165,11 +160,7 @@ describe('pixelSpec：抽取前后逐字节等价', () => {
                     gridWidth: t.cols * CELL_WIDTH,
                     gridHeight: t.rows * (CELL_HEIGHT + nameHeight),
                     canvasWidth: t.cols * CELL_WIDTH + PIXEL_PADDING * 2,
-                    canvasHeight:
-                        titleHeight +
-                        t.rows * (CELL_HEIGHT + nameHeight) +
-                        watermarkHeight +
-                        PIXEL_PADDING,
+                    canvasHeight: titleHeight + t.rows * (CELL_HEIGHT + nameHeight) + watermarkHeight + PIXEL_PADDING,
                 }
             }),
         )

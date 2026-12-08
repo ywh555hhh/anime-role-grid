@@ -11,6 +11,7 @@
     "test": "vitest",
     "typecheck": "vue-tsc -b && tsc -p workers/snapshot-refresh --noEmit",
     "check": "node scripts/check-schema-parity.mjs",
+    "format:check": "prettier --check .",
     "lint": "oxlint src functions shared workers scripts tests vite.config.ts vitest.config.ts uno.config.ts"
   },
   "dependencies": {
@@ -45,6 +46,7 @@
     "drizzle-kit": "^0.31.8",
     "jsdom": "^27.3.0",
     "oxlint": "^1.96.0",
+    "prettier": "^3.10.2",
     "tsx": "^4.20.6",
     "typescript": "~5.9.3",
     "unocss": "^66.5.9",
