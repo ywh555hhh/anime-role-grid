@@ -2,6 +2,7 @@ import { ref } from 'vue'
 import type { GridItem } from '~/types'
 import * as Mp4Muxer from 'mp4-muxer'
 import { THEME } from '~/logic/constants/theme'
+import { VIDEO_SPEC } from '~/logic/pixelSpec'
 import { proxyImage } from '~/logic/imageUrl'
 
 interface VideoSettings {
@@ -90,13 +91,13 @@ export function useVideoExport() {
             else if (settings.platform === 'square') { width = 1080; height = 1080 }
 
             // GLOBAL SCALE FACTOR IMPLEMENTATION (Fit to Box)
-            const maxCardW = width * 0.8
-            const maxCardH = height * 0.8
+            const maxCardW = width * VIDEO_SPEC.maxCardRatio
+            const maxCardH = height * VIDEO_SPEC.maxCardRatio
 
-            const baseCardW = 1080 * 0.8
+            const baseCardW = VIDEO_SPEC.baseCardWidth
             // Adjust aspect ratio based on showName and showLabel
             const showLabel_ = settings.showLabel !== false
-            const aspectRatio = settings.showName ? (120 / 212) : (showLabel_ ? THEME.layout.cellAspectRatio : (120 / 187))
+            const aspectRatio = settings.showName ? VIDEO_SPEC.aspectRatioWithName : (showLabel_ ? THEME.layout.cellAspectRatio : VIDEO_SPEC.aspectRatioNoLabel)
             const baseCardH = baseCardW / aspectRatio
 
             const scaleW = maxCardW / baseCardW
@@ -157,18 +158,18 @@ export function useVideoExport() {
 
                 // Calculate dimensions based on WIDTH to ensure usage of 25/120 ratio
                 // LabelH / W = 25 / 120 = 0.208333...
-                const labelHeightToWidthRatio = 25 / 120
+                const labelHeightToWidthRatio = VIDEO_SPEC.labelHeightToWidthRatio
                 const labelH = showLabel_ ? (cardW * labelHeightToWidthRatio) : 0
                 const nameH = settings.showName ? labelH : 0
 
                 const imgH = cardH - labelH - nameH
 
                 // Design tokens scaled
-                const shadowOffsetY = 10 * scale
-                const shadowBlur = 20 * scale
-                const strokeWidth = 10 * scale
-                const titleFontSize = 80 * scale // ~width * 0.08
-                const labelFontSize = 80 * scale
+                const shadowOffsetY = VIDEO_SPEC.shadowOffsetY * scale
+                const shadowBlur = VIDEO_SPEC.shadowBlur * scale
+                const strokeWidth = VIDEO_SPEC.strokeWidth * scale
+                const titleFontSize = VIDEO_SPEC.titleFontSize * scale // ~width * 0.08
+                const labelFontSize = VIDEO_SPEC.labelFontSize * scale
 
 
                 const drawCard = (x: number, y: number, itemIndex: number) => {

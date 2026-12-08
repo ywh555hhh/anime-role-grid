@@ -3,13 +3,18 @@ import { TEMPLATES } from "~/logic/templates";
 import { THEME } from "~/logic/constants/theme";
 import { proxyImage } from "~/logic/imageUrl";
 import { waitForFonts } from "~/logic/fontReady";
-
-// Constants derived from THEME for static export
-// We keep CELL_WIDTH = 300 to maintain the high resolution for static image export
-const CELL_WIDTH = 300;
-const CELL_HEIGHT = CELL_WIDTH / THEME.layout.cellAspectRatio;
-const BORDER_WIDTH = 4;
-const LABEL_HEIGHT = CELL_HEIGHT * THEME.layout.labelHeightRatio;
+// 像素规格统一放在 pixelSpec.ts（值逐字相同，只是不再各写一份）
+import {
+    BORDER_WIDTH,
+    CELL_HEIGHT,
+    CELL_WIDTH,
+    LABEL_HEIGHT,
+    PIXEL_PADDING,
+    PIXEL_TITLE_HEIGHT,
+    PIXEL_CHALLENGE_TITLE_HEIGHT,
+    PIXEL_WATERMARK_HEIGHT,
+    PIXEL_QR_WATERMARK_HEIGHT,
+} from "~/logic/pixelSpec";
 
 /**
  * 单张图片的客户端加载超时（毫秒）。
@@ -20,8 +25,8 @@ const LABEL_HEIGHT = CELL_HEIGHT * THEME.layout.labelHeightRatio;
  */
 const IMAGE_LOAD_TIMEOUT_MS = 25_000;
 
-const STANDARD_WATERMARK_HEIGHT = 60;
-const STANDARD_QR_WATERMARK_HEIGHT = 180;
+const STANDARD_WATERMARK_HEIGHT = PIXEL_WATERMARK_HEIGHT;
+const STANDARD_QR_WATERMARK_HEIGHT = PIXEL_QR_WATERMARK_HEIGHT;
 
 interface DrawOptions {
     list: GridItem[];
@@ -98,7 +103,7 @@ export class CanvasGenerator {
         creator?: string,
     ): { mode: "horizontal" | "vertical"; height: number } {
         // Measure Components
-        const padding = 60;
+        const padding = PIXEL_PADDING;
         const safeWidth = width - padding * 2;
 
         // 1. Brand Width (Logo 50 + Text ~200 + Gap 20)
@@ -206,8 +211,8 @@ export class CanvasGenerator {
             options.showQRCode !== false &&
             !!options.qrCodeUrl;
         const gridHeight = rows * actualCellHeight;
-        const titleHeight = isChallenge ? 250 : 160;
-        const padding = 60;
+        const titleHeight = isChallenge ? PIXEL_CHALLENGE_TITLE_HEIGHT : PIXEL_TITLE_HEIGHT;
+        const padding = PIXEL_PADDING;
         const canvasWidth = gridWidth + padding * 2;
 
         // Calculate Footer Layout ahead of time
