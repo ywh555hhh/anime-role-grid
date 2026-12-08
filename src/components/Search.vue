@@ -10,7 +10,6 @@ import {
   DEFAULT_TRENDING_PERIOD,
   TRENDING_PERIODS,
   YEAR_TOP_FALLBACK_TEXT,
-  bangumiSubjectUrl,
   isYearTopPeriod,
   normalizeYearTop,
   yearTopTitle,
@@ -85,11 +84,6 @@ async function fetchTrending() {
 watch(activePeriod, () => {
     fetchTrending()
 })
-
-/** 打开 Bangumi 条目（新窗口，不接管当前页面） */
-function openBangumiSubject(id: number) {
-  window.open(bangumiSubjectUrl(id), '_blank', 'noopener,noreferrer')
-}
 
 onMounted(() => {
     fetchTrending()
@@ -555,42 +549,75 @@ onMounted(() => {
                         日榜 / 周榜 / 总榜不受影响，可以在上面切换。
                     </p>
                 </div>
-                <div v-else class="grid grid-cols-1 md:grid-cols-2 gap-2">
-                    <a
-                        v-for="(item, index) in yearTopList"
-                        :key="item.id"
-                        :href="bangumiSubjectUrl(item.id)"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        class="flex items-center gap-3 p-2 rounded-xl border border-gray-100 hover:border-primary hover:bg-primary/5 transition-colors group"
-                        @click.prevent="openBangumiSubject(item.id)"
-                    >
-                        <span class="shrink-0 w-6 text-center text-[10px] font-black text-gray-400">{{ index + 1 }}</span>
-                        <div class="shrink-0 w-10 aspect-[2/3] rounded-md overflow-hidden bg-gray-100">
-                            <img
-                                :src="proxyImage(bgmThumb(item.image, 100))"
-                                class="w-full h-full object-cover object-top"
-                                loading="lazy"
-                                referrerpolicy="no-referrer"
-                                alt=""
+                <!-- 与日 / 周 / 总同一个卡片规格：手机 3 列、封面 + 名字、点一下填格子 -->
+                <div v-else class="flex flex-col gap-4">
+                    <!-- Top 3：更大的角标，与日/周/总保持一致 -->
+                    <div class="grid grid-cols-3 gap-3">
+                        <div
+                            v-for="(item, index) in yearTopList.slice(0, 3)"
+                            :key="item.id"
+                            class="relative group cursor-pointer"
+                            @click="handleAdd({
+                                id: item.id,
+                                name: yearTopTitle(item),
+                                images: { large: item.image, medium: item.image_medium, grid: item.image_grid },
+                            } as any, $event)"
+                        >
+                            <div
+                                class="w-full aspect-[2/3] overflow-hidden rounded-xl bg-gray-100 relative shadow-md border-2"
+                                :class="index === 0 ? 'border-yellow-400 ring-2 ring-yellow-200' : (index === 1 ? 'border-gray-300' : 'border-orange-300')"
                             >
+                                <div
+                                    class="absolute top-0 left-0 z-10 px-2 py-1 text-xs font-black text-white rounded-br-xl shadow-sm flex items-center gap-1"
+                                    :class="index === 0 ? 'bg-gradient-to-r from-yellow-400 to-yellow-600' : (index === 1 ? 'bg-gradient-to-r from-gray-300 to-gray-500' : 'bg-gradient-to-r from-orange-300 to-orange-500')"
+                                >
+                                    <div v-if="index === 0" class="i-carbon-trophy" />
+                                    <span>NO.{{ index + 1 }}</span>
+                                </div>
+                                <img
+                                    :src="proxyImage(bgmThumb(item.image, 400))"
+                                    class="w-full h-full object-cover object-top group-hover:scale-105 transition-transform duration-500"
+                                    loading="lazy"
+                                    referrerpolicy="no-referrer"
+                                    :alt="yearTopTitle(item)"
+                                >
+                                <div class="absolute bottom-0 left-0 right-0 bg-gradient-to-t from-black/90 via-black/50 to-transparent p-2 pt-8">
+                                    <p class="text-white text-sm font-bold truncate text-center">{{ yearTopTitle(item) }}</p>
+                                </div>
+                            </div>
                         </div>
-                        <div class="min-w-0 flex-1">
-                            <p class="text-xs font-bold text-gray-800 truncate group-hover:text-primary transition-colors">
-                                {{ yearTopTitle(item) }}
-                            </p>
-                            <p class="text-[10px] text-gray-400 mt-0.5 flex items-center gap-2 flex-wrap">
-                                <span v-if="item.date">{{ item.date }}</span>
-                                <span v-if="item.score > 0" class="text-amber-500 font-bold">★ {{ item.score }}</span>
-                                <span v-if="item.collections > 0" class="flex items-center gap-0.5">
-                                    <div class="i-carbon-star-filled text-[9px]" />{{ item.collections.toLocaleString() }}
-                                </span>
-                            </p>
+                    </div>
+
+                    <!-- 4 名以后：3 / 4 / 5 列，小角标 -->
+                    <div v-if="yearTopList.length > 3" class="grid grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
+                        <div
+                            v-for="(item, index) in yearTopList.slice(3)"
+                            :key="item.id"
+                            class="relative group cursor-pointer"
+                            @click="handleAdd({
+                                id: item.id,
+                                name: yearTopTitle(item),
+                                images: { large: item.image, medium: item.image_medium, grid: item.image_grid },
+                            } as any, $event)"
+                        >
+                            <div class="w-full aspect-[2/3] rounded-lg overflow-hidden bg-gray-100 relative shadow-sm border border-gray-100 group-hover:border-primary transition-colors">
+                                <span class="absolute top-0 left-0 z-10 bg-black/60 text-white text-[10px] px-1.5 rounded-br-lg font-bold">{{ index + 4 }}</span>
+                                <img
+                                    :src="proxyImage(bgmThumb(item.image, 200))"
+                                    class="w-full h-full object-cover object-top group-hover:scale-105 transition-transform duration-300"
+                                    loading="lazy"
+                                    referrerpolicy="no-referrer"
+                                    :alt="yearTopTitle(item)"
+                                >
+                                <div class="absolute bottom-0 left-0 right-0 bg-black/60 p-1">
+                                    <p class="text-white text-[10px] font-bold truncate text-center">{{ yearTopTitle(item) }}</p>
+                                </div>
+                            </div>
                         </div>
-                    </a>
+                    </div>
                 </div>
                 <p class="text-[10px] text-gray-400 mt-3 px-1">
-                    按 Bangumi 2026 年番剧热度排序（sort=heat，非收藏数排序），点击在新窗口打开 Bangumi 条目。
+                    按 Bangumi 2026 年番剧热度排序（sort=heat，非收藏数排序），点一下直接填格子。
                 </p>
             </div>
 

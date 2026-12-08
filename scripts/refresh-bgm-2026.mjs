@@ -59,16 +59,20 @@ async function fetchPage(offset) {
 /** Bangumi subject → 快照条目（只留页面要用的字段，别把 summary 塞进产物） */
 function toEntry(s) {
   const rating = s?.rating ?? {}
+  const image = s?.images?.large ?? s?.image ?? ''
   return {
     id: s?.id,
     name: s?.name ?? '',
     name_cn: s?.name_cn ?? '',
     date: s?.date ?? '',
+    image,
+    // 卡片是 2:3 的竖图：medium（400px）够用；grid 是 75px 方形，只做兜底
+    image_medium: s?.images?.medium ?? image,
+    image_grid: s?.images?.grid ?? image,
     score: typeof rating.score === 'number' ? rating.score : 0,
     collections: typeof rating.total === 'number' ? rating.total : 0,
     rank: typeof rating.rank === 'number' ? rating.rank : 0,
     platform: s?.platform ?? '',
-    image: s?.images?.large ?? s?.image ?? '',
   }
 }
 
@@ -90,7 +94,14 @@ async function main() {
 
   mkdirSync(dirname(OUT_PATH), { recursive: true })
   // 2 空格缩进：这个文件要进 git、会被 review，可读性优先于体积
-  writeFileSync(OUT_PATH, `${JSON.stringify(entries, null, 2)}\n`, 'utf8')
+  // 顶层是 `{ count, items }`（不是裸数组）：消费方 `normalizeYearTop()` 认这个形状
+  const payload = {
+    _note: 'Bangumi 2026 年动画 sort=heat Top100（快照，勿手改）',
+    generatedAt: new Date().toISOString(),
+    count: entries.length,
+    items: entries,
+  }
+  writeFileSync(OUT_PATH, `${JSON.stringify(payload, null, 2)}\n`, 'utf8')
   console.log(`wrote ${entries.length} entries -> ${OUT_PATH}`)
 }
 

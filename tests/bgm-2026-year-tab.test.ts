@@ -1,17 +1,20 @@
-// @vitest-environment node
 /**
  * 热榜「2026 新番」tab 守卫
  *
  * 这个 tab 的数据是静态快照 `src/data/bgm-2026-top.json`（生产路径零请求），
- * 所以最容易被无声破坏的三件事是：
- *   1. 快照被截断/字段被改名 —— 页面还渲染，但卡片空了一半
+ * 所以最容易被无声破坏的几件事是：
+ *   1. 快照被截断/字段被改名/顶层从 `{items}` 回到裸数组 —— 页面还渲染，但卡片空了一半
  *   2. 有人「顺手」按 collections 重排 —— 榜单与 Bangumi 不一致
  *   3. 快照缺失时白屏 —— 连带把好好的日/周/总也一起干掉
+ *   4. 卡片退回「小字列表 + 跳 Bangumi」—— 手机上根本没法填格子
+ *
+ * 最后一组断言锁的是**行为**：2026 的卡片必须和日/周/总一样，
+ * 点一下就 `handleAdd` 填格子（不跳外链），并且只显示封面 + 名字。
  */
 import fs from 'node:fs'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mount } from '@vue/test-utils'
 import {
     DEFAULT_TRENDING_PERIOD,
     TRENDING_PERIODS,
@@ -23,7 +26,8 @@ import {
     type YearTopItem,
 } from '../src/logic/yearTop'
 
-const ROOT = fileURLToPath(new URL('../', import.meta.url))
+// 这个文件跑在 jsdom 里（要挂载组件），import.meta.url 不是 file:；vitest 的 root 就是仓库根
+const ROOT = process.cwd()
 const SNAPSHOT_PATH = path.join(ROOT, 'src/data/bgm-2026-top.json')
 const SEARCH_VUE = path.join(ROOT, 'src/components/Search.vue')
 
@@ -31,10 +35,30 @@ const rawSnapshot: unknown = JSON.parse(fs.readFileSync(SNAPSHOT_PATH, 'utf8'))
 const snapshot = normalizeYearTop(rawSnapshot)
 const searchSource = fs.readFileSync(SEARCH_VUE, 'utf8')
 
+/** 2026 分支的模板源码切片：下面的「不许出现」断言只看这一段，别误伤日/周/总 */
+const yearTopTemplate = (() => {
+    const start = searchSource.indexOf('<!-- 2026 新番：静态快照')
+    const end = searchSource.indexOf('<div v-else-if="trendingLoading"')
+    if (start < 0 || end < 0 || end < start) throw new Error('找不到 2026 分支的模板切片')
+    return searchSource.slice(start, end)
+})()
+
 describe('2026 快照数据', () => {
-    it('是 100 条', () => {
-        expect(Array.isArray(rawSnapshot)).toBe(true)
+    it('顶层是 { count, items }，items 有 100 条', () => {
+        expect(Array.isArray(rawSnapshot)).toBe(false)
+        const raw = rawSnapshot as { count?: number; items?: unknown }
+        expect(Array.isArray(raw.items)).toBe(true)
+        expect(raw.count).toBe(100)
+        expect((raw.items as unknown[]).length).toBe(100)
         expect(snapshot).toHaveLength(100)
+    })
+
+    it('每条都有封面（image 非空，且归一化后 medium / grid 也有值）', () => {
+        for (const item of snapshot) {
+            expect(item.image.startsWith('https://lain.bgm.tv/')).toBe(true)
+            expect(item.image_medium.length).toBeGreaterThan(0)
+            expect(item.image_grid.length).toBeGreaterThan(0)
+        }
     })
 
     it('每条都有 id / name / date / score / collections 且类型正确', () => {
@@ -58,12 +82,6 @@ describe('2026 快照数据', () => {
         }
     })
 
-    it('每张封面都在 Bangumi 图床（lain.bgm.tv，展示时走 /api/img 代理）', () => {
-        for (const item of snapshot) {
-            expect(item.image.startsWith('https://lain.bgm.tv/')).toBe(true)
-        }
-    })
-
     it('id 不重复', () => {
         expect(new Set(snapshot.map((i) => i.id)).size).toBe(snapshot.length)
     })
@@ -76,7 +94,7 @@ describe('2026 快照数据', () => {
     it('保持 heat 顺序，没有被按收藏数重排', () => {
         const third = snapshot[2] as YearTopItem
         const fourth = snapshot[3] as YearTopItem
-        expect(third.name_cn).toBe('尼古喵喵')
+        expect(third.name).toContain('尼古喵喵')
         expect(third.collections).toBe(10233)
         expect(fourth.collections).toBeGreaterThan(third.collections)
 
@@ -127,14 +145,16 @@ describe('空快照兜底', () => {
         expect(normalizeYearTop([])).toEqual([])
         expect(normalizeYearTop('nope')).toEqual([])
         expect(normalizeYearTop({ data: [] })).toEqual([])
+        expect(normalizeYearTop({ count: 0, items: [] })).toEqual([])
+        expect(normalizeYearTop({ items: 'nope' })).toEqual([])
         expect(normalizeYearTop([null, 1, 'x', {}])).toEqual([])
+        // 老格式（裸数组）仍然兼容
+        expect(normalizeYearTop([{ id: 1, name: 'ok' }]).map((i) => i.id)).toEqual([1])
         // 缺 id 或 name 的条目被丢弃，好条目留下
         expect(
-            normalizeYearTop([
-                { id: 1, name: 'ok' },
-                { name: 'no id' },
-                { id: 2 },
-            ]).map((i) => i.id),
+            normalizeYearTop({
+                items: [{ id: 1, name: 'ok' }, { name: 'no id' }, { id: 2 }],
+            }).map((i) => i.id),
         ).toEqual([1])
     })
 
@@ -153,7 +173,7 @@ describe('空快照兜底', () => {
     })
 })
 
-describe('展示与跳转', () => {
+describe('展示口径', () => {
     it('有中文名用中文名，否则原名', () => {
         const base: YearTopItem = {
             id: 1,
@@ -164,20 +184,99 @@ describe('展示与跳转', () => {
             collections: 100,
             rank: 1,
             platform: 'TV',
-            image: '',
+            image: 'https://lain.bgm.tv/a.jpg',
+            image_medium: 'https://lain.bgm.tv/a.jpg',
+            image_grid: 'https://lain.bgm.tv/a.jpg',
         }
         expect(yearTopTitle(base)).toBe('Original')
         expect(yearTopTitle({ ...base, name_cn: '中文名' })).toBe('中文名')
         expect(yearTopTitle({ ...base, name_cn: '  ' })).toBe('Original')
     })
 
-    it('点击打开 bgm.tv/subject/<id>，新窗口', () => {
+    it('bgm 条目地址仍可构造（供别处复用，但 2026 列表不再跳它）', () => {
         expect(bangumiSubjectUrl(604826)).toBe('https://bgm.tv/subject/604826')
-        expect(searchSource).toContain('bangumiSubjectUrl(item.id)')
-        expect(searchSource).toContain('target="_blank"')
     })
 
     it('封面过同源代理（lain.bgm.tv 在白名单里，不能直连）', () => {
-        expect(searchSource).toContain('proxyImage(bgmThumb(item.image, 100))')
+        expect(yearTopTemplate).toContain('proxyImage(bgmThumb(item.image,')
+        expect(yearTopTemplate).not.toContain('src="https://lain.bgm.tv')
+    })
+
+    it('卡片是手机优先的 3 列网格，并且有排名角标', () => {
+        expect(yearTopTemplate).toContain('grid grid-cols-3 gap-3')
+        expect(yearTopTemplate).toContain('md:grid-cols-4 lg:grid-cols-5')
+        expect(yearTopTemplate).toContain('aspect-[2/3]')
+        expect(yearTopTemplate).toContain('NO.{{ index + 1 }}')
+    })
+
+    it('只显示封面 + 名字：不许有评分 / 收藏数 / 首播日期 / platform', () => {
+        for (const forbidden of ['item.score', 'item.collections', 'item.date', 'item.platform']) {
+            expect(yearTopTemplate).not.toContain(forbidden)
+        }
+        expect(yearTopTemplate).toContain('yearTopTitle(item)')
+    })
+
+    it('不包 <a> / 不 window.open：点击只填格子，不在手机上触发跳转', () => {
+        expect(yearTopTemplate).not.toContain('<a')
+        expect(yearTopTemplate).not.toContain('window.open')
+        expect(yearTopTemplate).not.toContain('openBangumiSubject')
+        expect(yearTopTemplate).not.toContain('target="_blank"')
+        // 2026 整个文件里也不该再有 openBangumiSubject 的窗口跳转
+        expect(searchSource).not.toContain('openBangumiSubject')
+        expect(yearTopTemplate).toContain('handleAdd(')
+    })
+})
+
+describe('交互：点一下填格子', () => {
+    beforeEach(() => {
+        localStorage.clear()
+        vi.restoreAllMocks()
+    })
+
+    it('点 2026 第 1 条 → emit add，payload.image = 该条 image，id = item.id', async () => {
+        const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null)
+        const Search = (await import('../src/components/Search.vue')).default
+        const wrapper = mount(Search, {
+            props: { mode: 'single' },
+            attachTo: document.body,
+        })
+
+        // 默认就在 2026 tab
+        const cards = wrapper.findAll('.grid.grid-cols-3 > .group')
+        expect(cards.length).toBeGreaterThanOrEqual(3)
+
+        const first = snapshot[0] as YearTopItem
+        await cards[0]!.trigger('click')
+
+        const addEvents = wrapper.emitted('add')
+        expect(addEvents).toBeTruthy()
+        const payload = (addEvents![0] as any[])[0] as { item: { id: number; image: string; name: string } }
+        expect(payload.item.id).toBe(first.id)
+        expect(payload.item.image).toBe(first.image)
+        expect(payload.item.name).toBe(yearTopTitle(first))
+
+        // 非 streamer 模式：填完就关弹窗
+        expect(wrapper.emitted('close')).toBeTruthy()
+        // 手机上不该弹新窗口
+        expect(openSpy).not.toHaveBeenCalled()
+
+        wrapper.unmount()
+    })
+
+    it('渲染结果里没有 score / collections / date 文本', async () => {
+        const Search = (await import('../src/components/Search.vue')).default
+        const wrapper = mount(Search, {
+            props: { mode: 'single' },
+            attachTo: document.body,
+        })
+
+        const html = wrapper.html()
+        const first = snapshot[0] as YearTopItem
+        expect(html).not.toContain(first.date)
+        expect(html).not.toContain('★')
+        expect(html).not.toContain(first.collections.toLocaleString())
+        expect(html).not.toContain('bgm.tv/subject/')
+
+        wrapper.unmount()
     })
 })

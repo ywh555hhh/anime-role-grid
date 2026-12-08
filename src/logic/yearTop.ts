@@ -38,6 +38,16 @@ export interface YearTopItem {
    platform: string
    /** 封面原图地址（`lain.bgm.tv`，展示时必须过 `proxyImage()`） */
    image: string
+   /** 封面 2:3 缩略图（缺省时退回 `image`） */
+   image_medium: string
+   /** 封面小图（缺省时退回 `image`；注意 Bangumi 的 grid 是 75px 方形，别用它填 2:3 卡片） */
+   image_grid: string
+}
+
+/** 快照文件的顶层结构：`{ count, items }`（兼容老版本的顶层数组） */
+export interface YearTopSnapshot {
+   count?: number
+   items: unknown[]
 }
 
 /** 热榜周期 tab 的键 */
@@ -80,18 +90,26 @@ function toFiniteNumber(value: unknown): number | null {
  * 把原始快照（可能来自 JSON import，也可能是测试里的任意值）归一成 `YearTopItem[]`。
  *
  * 规则：
+ * - `{ items: [...] }`（当前格式）或顶层数组（老格式）都接受
  * - 非数组 / null / 空数组 → `[]`
- * - 单条缺少 `id` 或 `name`（两者缺一就没法展示、没法跳转）→ 丢弃该条
+ * - 单条缺少 `id` 或 `name`（两者缺一就没法展示、没法填格子）→ 丢弃该条
  * - 数值字段缺失或非法 → 0（展示层再决定是否隐藏）
  * 不抛错是刻意的：这份数据是构建产物，坏一条不该白屏。
  */
 export function normalizeYearTop(raw: unknown): YearTopItem[] {
-   if (!Array.isArray(raw)) return []
+   // 当前快照是 `{ count, items }`；老快照是顶层数组，两种都吃
+   const list: unknown = Array.isArray(raw)
+      ? raw
+      : isRecord(raw) && Array.isArray(raw.items)
+        ? raw.items
+        : null
+   if (!Array.isArray(list)) return []
+   const raw$ = list
 
    const out: YearTopItem[] = []
    const seen = new Set<number>()
 
-   for (const entry of raw) {
+   for (const entry of raw$) {
       if (!isRecord(entry)) continue
 
       const id = toFiniteNumber(entry.id)
@@ -100,6 +118,8 @@ export function normalizeYearTop(raw: unknown): YearTopItem[] {
       if (!name && typeof entry.name_cn !== 'string') continue
       if (seen.has(id)) continue
       seen.add(id)
+
+      const image = typeof entry.image === 'string' ? entry.image : ''
 
       out.push({
          id,
@@ -110,7 +130,9 @@ export function normalizeYearTop(raw: unknown): YearTopItem[] {
          collections: toFiniteNumber(entry.collections) ?? 0,
          rank: toFiniteNumber(entry.rank) ?? 0,
          platform: typeof entry.platform === 'string' ? entry.platform : '',
-         image: typeof entry.image === 'string' ? entry.image : '',
+         image,
+         image_medium: typeof entry.image_medium === 'string' && entry.image_medium ? entry.image_medium : image,
+         image_grid: typeof entry.image_grid === 'string' && entry.image_grid ? entry.image_grid : image,
       })
    }
 
@@ -118,7 +140,7 @@ export function normalizeYearTop(raw: unknown): YearTopItem[] {
    return out
 }
 
-/** Bangumi subject 页面地址（点击卡片在新窗口打开） */
+/** Bangumi subject 页面地址（保留：条目外链的唯一来源） */
 export function bangumiSubjectUrl(id: number): string {
    return `https://bgm.tv/subject/${id}`
 }
