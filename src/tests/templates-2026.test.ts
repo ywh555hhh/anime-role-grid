@@ -43,10 +43,12 @@ describe('2026 主推模板', () => {
         expect(tpl!.items).toEqual(EXPECTED_ITEMS)
     })
 
-    it('「最童」必须原样保留（是梗，不是笔误）', () => {
-        expect(tpl!.items).toContain('最童')
-        expect(tpl!.items).not.toContain('最童真')
-        expect(tpl!.items).not.toContain('最治愈')
+    // 2026-12-09 用户把「最童」换成「难以理解」：这条守卫不再断言旧梗，防止它挡住后续文案迭代
+    it('15 个奖项都不重复，且不含被替换掉的旧词', () => {
+        expect(new Set(tpl!.items).size).toBe(15)
+        for (const gone of ['最童', '最佳剧场版', '最佳音乐', '最佳画风', '最失望', '最意外', '最小众宝藏', '最烧心']) {
+            expect(tpl!.items).not.toContain(gone)
+        }
     })
 
     it('所有模板 id 唯一', () => {
