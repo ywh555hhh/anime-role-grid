@@ -25,12 +25,12 @@ describe('2026 主推模板', () => {
     })
 
     it('基本字段正确', () => {
-        expect(tpl!.name).toBe('2026 主推 (15 格)')
+        expect(tpl!.name).toBe('2026 年度总结')
         expect(tpl!.category).toBe('fun')
         expect(tpl!.label).toBe('主推')
         expect(tpl!.badge).toBe('recommend')
         expect(tpl!.cols).toBe(5)
-        expect(tpl!.defaultTitle).toBe('我的 2026 年度主推')
+        expect(tpl!.defaultTitle).toBe('我的动漫喜好果然有问题')
     })
 
     it('格子数 15，且能被 cols 整除（5 列 x 3 行）', () => {
