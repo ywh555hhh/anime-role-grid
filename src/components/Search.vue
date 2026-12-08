@@ -5,7 +5,18 @@ import { api } from '~/services/api'
 import type { BgmSearchResultItem } from '~/types'
 import Cropper from 'cropperjs'
 import 'cropperjs/dist/cropper.css'
-import { proxyImage } from '~/logic/imageUrl'
+import { bgmThumb, proxyImage } from '~/logic/imageUrl'
+import {
+  DEFAULT_TRENDING_PERIOD,
+  TRENDING_PERIODS,
+  YEAR_TOP_FALLBACK_TEXT,
+  bangumiSubjectUrl,
+  isYearTopPeriod,
+  normalizeYearTop,
+  yearTopTitle,
+  type TrendingPeriod,
+} from '~/logic/yearTop'
+import yearTopSnapshot from '~/data/bgm-2026-top.json'
 
 const props = defineProps<{
     mode?: 'single' | 'streamer'
@@ -32,9 +43,31 @@ const otherTrending = computed(() => trendingList.value.find((item: any) => item
 /** 可以点进搜索/添加的具名候选（桶不在里面；只认服务端写的 `other` 标记，不认 id/名字） */
 const rankedTrending = computed(() => trendingList.value.filter((item: any) => item.other !== true))
 // UX优化: 记住用户上次选择的热门榜单周期，避免每次都要重新点击
-const activePeriod = useStorage<'12h' | '24h' | 'week' | 'all'>('anime-grid-trending-period', 'week')
+// 默认 = 2026 新番（静态快照，见 src/logic/yearTop.ts），日/周/总仍走 /api/trending
+const activePeriod = useStorage<TrendingPeriod>('anime-grid-trending-period', DEFAULT_TRENDING_PERIOD)
+
+// 老版本存过 '12h' 这类已下线的周期：不在当前 tab 列表里就回到默认，
+// 否则会有一个「选中态全灭、请求打一个不存在的维度」的状态。
+if (!TRENDING_PERIODS.some((p) => p.key === activePeriod.value)) {
+  activePeriod.value = DEFAULT_TRENDING_PERIOD
+}
+
+/**
+ * 2026 快照归一化结果。快照缺失/为空/损坏时是 `[]`——界面显示兜底文案，
+ * 日/周/总三个 tab 仍然可用，一个维度坏了不牵连整块热榜。
+ */
+const yearTopList = normalizeYearTop(yearTopSnapshot)
+const yearTopFailed = yearTopList.length === 0
+
+/** 当前是否处于 2026 快照 tab（此时不该打 /api/trending） */
+const isYearTopTab = computed(() => isYearTopPeriod(activePeriod.value))
 
 async function fetchTrending() {
+  // 2026 tab 读静态快照，不发请求
+  if (isYearTopTab.value) {
+    trendingLoading.value = false
+    return
+  }
   trendingLoading.value = true
   try {
     const res = await fetch(`/api/trending?period=${activePeriod.value}`)
@@ -52,6 +85,11 @@ async function fetchTrending() {
 watch(activePeriod, () => {
     fetchTrending()
 })
+
+/** 打开 Bangumi 条目（新窗口，不接管当前页面） */
+function openBangumiSubject(id: number) {
+  window.open(bangumiSubjectUrl(id), '_blank', 'noopener,noreferrer')
+}
 
 onMounted(() => {
     fetchTrending()
@@ -497,18 +535,66 @@ onMounted(() => {
                 </div>
                 <div class="flex bg-gray-100 rounded-lg p-1 gap-1">
                     <button 
-                        v-for="p in ['week', '24h', 'all']" 
-                        :key="p"
+                        v-for="p in TRENDING_PERIODS" 
+                        :key="p.key"
                         class="px-3 py-1 text-xs font-bold rounded-md transition-all flex items-center justify-center min-w-[3em]"
-                        :class="activePeriod === p ? 'bg-white text-primary shadow-sm' : 'text-gray-500 hover:text-gray-700'"
-                        @click="activePeriod = p as any"
+                        :class="activePeriod === p.key ? 'bg-white text-primary shadow-sm' : 'text-gray-500 hover:text-gray-700'"
+                        @click="activePeriod = p.key"
                     >
-                        {{ p === '24h' ? '日榜' : p === 'week' ? '周榜' : '总榜' }}
+                        {{ p.label }}
                     </button>
                 </div>
             </div>
             
-            <div v-if="trendingLoading" class="flex justify-center py-12">
+            <!-- 2026 新番：静态快照（Bangumi heat Top 100），零请求 -->
+            <div v-if="isYearTopTab">
+                <div v-if="yearTopFailed" class="text-center py-12 flex flex-col items-center gap-3">
+                    <div class="i-carbon-warning-alt text-4xl text-gray-200" />
+                    <p class="text-gray-500 text-xs leading-relaxed max-w-xs">
+                        {{ YEAR_TOP_FALLBACK_TEXT }}（可能是榜单快照缺失或为空）。
+                        日榜 / 周榜 / 总榜不受影响，可以在上面切换。
+                    </p>
+                </div>
+                <div v-else class="grid grid-cols-1 md:grid-cols-2 gap-2">
+                    <a
+                        v-for="(item, index) in yearTopList"
+                        :key="item.id"
+                        :href="bangumiSubjectUrl(item.id)"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="flex items-center gap-3 p-2 rounded-xl border border-gray-100 hover:border-primary hover:bg-primary/5 transition-colors group"
+                        @click.prevent="openBangumiSubject(item.id)"
+                    >
+                        <span class="shrink-0 w-6 text-center text-[10px] font-black text-gray-400">{{ index + 1 }}</span>
+                        <div class="shrink-0 w-10 aspect-[2/3] rounded-md overflow-hidden bg-gray-100">
+                            <img
+                                :src="proxyImage(bgmThumb(item.image, 100))"
+                                class="w-full h-full object-cover object-top"
+                                loading="lazy"
+                                referrerpolicy="no-referrer"
+                                alt=""
+                            >
+                        </div>
+                        <div class="min-w-0 flex-1">
+                            <p class="text-xs font-bold text-gray-800 truncate group-hover:text-primary transition-colors">
+                                {{ yearTopTitle(item) }}
+                            </p>
+                            <p class="text-[10px] text-gray-400 mt-0.5 flex items-center gap-2 flex-wrap">
+                                <span v-if="item.date">{{ item.date }}</span>
+                                <span v-if="item.score > 0" class="text-amber-500 font-bold">★ {{ item.score }}</span>
+                                <span v-if="item.collections > 0" class="flex items-center gap-0.5">
+                                    <div class="i-carbon-star-filled text-[9px]" />{{ item.collections.toLocaleString() }}
+                                </span>
+                            </p>
+                        </div>
+                    </a>
+                </div>
+                <p class="text-[10px] text-gray-400 mt-3 px-1">
+                    按 Bangumi 2026 年番剧热度排序（sort=heat，非收藏数排序），点击在新窗口打开 Bangumi 条目。
+                </p>
+            </div>
+
+            <div v-else-if="trendingLoading" class="flex justify-center py-12">
                  <div i-carbon-circle-dash class="animate-spin text-3xl text-gray-300" />
             </div>
 
