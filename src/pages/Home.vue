@@ -35,6 +35,10 @@ onMounted(() => {
         if (lastGuideDate !== today) {
              // 1. First Time Guide (Daily)
              modalStore.openModal(FirstTimeGuide, {
+                // 点了弹窗里的模板 = 直接开始做它（以前那三个按钮只会关掉弹窗，点了等于没点）
+                onSelect: (templateId: string) => {
+                   loadTemplate(templateId)
+                },
                 onClose: () => {
                    modalStore.closeModal()
                    // Chain: Try Trending after Guide
