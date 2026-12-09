@@ -28,6 +28,14 @@ const IMAGE_LOAD_TIMEOUT_MS = 25_000;
 const STANDARD_WATERMARK_HEIGHT = PIXEL_WATERMARK_HEIGHT;
 const STANDARD_QR_WATERMARK_HEIGHT = PIXEL_QR_WATERMARK_HEIGHT;
 
+/**
+ * 二维码旁边的那行小字。
+ *
+ * 不说"扫码查看网址"（没人关心网址），而说"获取同样模板"——
+ * 扫码的人关心的是"我能不能也做一张一样的"。
+ */
+const QR_CAPTION = "扫码获取同样模板！";
+
 interface DrawOptions {
     list: GridItem[];
     templateId: string;
@@ -583,6 +591,17 @@ export class CanvasGenerator {
                     STANDARD_QR_WATERMARK_HEIGHT +
                     (STANDARD_QR_WATERMARK_HEIGHT - qrSize) / 2;
                 this.ctx.drawImage(qr, qrX, qrY, qrSize, qrSize);
+
+                // 二维码旁边一行小字：告诉扫码的人"这张图能复现"。
+                // 为什么需要它：这张图主要靠群/朋友圈传播，很多人不知道二维码是干嘛的；
+                // 而二维码编的是 pages.dev 地址（QQ/微信能打开，见 logic/share.ts）。
+                this.ctx.save();
+                this.ctx.textAlign = "left";
+                this.ctx.textBaseline = "middle";
+                this.ctx.fillStyle = THEME.colors.watermark;
+                this.ctx.font = `${Math.round(fontSize * 0.62)}px ${THEME.typography.fontFamily}`;
+                this.ctx.fillText(QR_CAPTION, qrX + qrSize + 14, qrY + qrSize / 2);
+                this.ctx.restore();
 
                 this.ctx.textAlign = "right";
                 this.ctx.font = `bold ${fontSize}px ${THEME.typography.fontFamily}`;
