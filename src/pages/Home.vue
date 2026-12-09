@@ -81,15 +81,15 @@ function selectTemplate(id: string) {
 }
 
 function handleOpenGallery() {
-  // Trigger specific logic: Click Switch Template -> Try Trending -> Fallback to Real Gallery
-  tryShowTrending(() => {
-      modalStore.openModal(TemplateGalleryModal, {
-          show: true,
-          currentId: currentTemplateId.value,
-          onClose: () => modalStore.closeModal(),
-          onSelect: selectTemplate
-      }, MODAL_PRIORITY.INTERACTION)
-  })
+  // 「切换模板」必须直奔画廊。
+  // 以前这里是 tryShowTrending(() => 开画廊) —— 用户点了「切换模板」，
+  // 大概率先看到「热门推荐」而不是画廊，还得再点「更多」才到。
+  // 热门推荐本来有它自己的入场时机（见 onMounted），不该插在用户和明确目标之间。
+  modalStore.openModal(TemplateGalleryModal, {
+      show: true,
+      currentId: currentTemplateId.value,
+      onSelect: selectTemplate
+  }, MODAL_PRIORITY.INTERACTION)
 }
 
 function handleShowGuide() {

@@ -8,7 +8,6 @@ import TemplateGalleryModal from '~/components/TemplateGalleryModal.vue'
 
 import { useGridStore } from '~/stores/gridStore'
 import { useModalStore, MODAL_PRIORITY } from '~/stores/modalStore'
-import { tryShowTrending } from '~/logic/trendingTrigger'
 import { usePageShellTitle } from '~/logic/displayTitle'
 
 
@@ -23,17 +22,14 @@ const error = ref('')
 const pageTitle = usePageShellTitle(store)
 
 function handleOpenGallery() {
-    tryShowTrending(() => {
-        modalStore.openModal(TemplateGalleryModal, {
-            show: true,
-            currentId: id,
-            onClose: () => modalStore.closeModal(),
-            onSelect: (templateId: string) => {
-                loadTemplate(templateId)
-                modalStore.closeModal()
-            }
-        }, MODAL_PRIORITY.INTERACTION)
-    })
+    // 与首页一致：切换模板直奔画廊，不被「热门推荐」劫持
+    modalStore.openModal(TemplateGalleryModal, {
+        show: true,
+        currentId: id,
+        onSelect: (templateId: string) => {
+            loadTemplate(templateId)
+        }
+    }, MODAL_PRIORITY.INTERACTION)
 }
 
 function handleShowGuide() {
