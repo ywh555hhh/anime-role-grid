@@ -14,12 +14,13 @@
 | 分支 | `12-9-feature`，HEAD `7ca85c4` |
 | 远端 | `origin/12-9-feature` = `7ca85c4`（一致，`push_rc=0`） |
 | 相对 master 的 commit | **26 个** = 23 个功能/重构（含一条 PRD 文档）+ 本轮 3 个（构建修复 + 本文档） |
-| 生产 | `master`（本地）/ `origin/master` = **`0f034d1`** |
+| 生产 | `origin/master` = **`da38866`**（上线 `932011a` + 事故修复 `da38866`） |
+| 生产实测 | `oshigrid.me` 与 `anime-role-grid.pages.dev` 同一个 bundle `index-C1_-A3OR.js`；`/t/oshi-2026` 均 200 |
 | 灰版 | `https://12-9-feature.anime-role-grid.pages.dev/`（HTTP 200） |
 | 灰版**实际部署的代码** | 推送 `5620171` 后已重新部署，实测首页 bundle 换成 `index-C1_-A3OR.js`，且
 `FirstTimeGuide` chunk 里已含 `min-h-[96px]` / `text-[13px]` / `先随便看看全部模板` → **= 当前 HEAD**（详见 §5.2） |
 | `npm run build` | 本文件写作时**本来是红的**（`0fe111b` 引入 TS2532），已修 → 现在绿，6.1s |
-| `npx vitest run` | 74 文件 / 466 测试，**2 红**（`trending-diagnose-script`、`hangla-tier-ring-inset`），两者在 `origin/master` 上逐字节相同 → **master 既有的 CRLF 问题** |
+| `npx vitest run` | 75 文件 / 473 测试，**2 红**（`trending-diagnose-script`、`hangla-tier-ring-inset`），两者与 `origin/master` 版本逐字节相同 → **master 既有的 CRLF 问题** |
 | 三条功能守卫 | `grep -c otherTrending src/components/Search.vue` = **4**；`src/logic/statsOrder.ts` **存在**；`grep -rho isSuppressedStats src/components/ \| wc -l` = **3** |
 | 模板总数 | 静态 118 + `oshi-2026` = 119，加自定义 30 = **149** |
 | 后端 / DB | **无迁移、无 schema、无行为变更**。`functions/` 只有两处：`save.ts` 的 import 改成
@@ -191,7 +192,10 @@ git push origin master               # 不许 force
 ### 3.4 合并后收尾
 
 - `12-9-feature` 保留不删（灰版继续当下一轮的预览环境）。
-- 在 `docs/` 记一行"已上线 commit = <合并 commit SHA>"。
+- **已上线（2026-12-10 凌晨）**：
+  - 合并 commit：`932011a`（`--no-ff`，父 = `0f034d1`）
+  - 事故修复：`da38866`（templateId 字符集 + `-`，见 §7）
+  - 生产 `oshigrid.me` 与 `anime-role-grid.pages.dev` 实测同一个 bundle `index-C1_-A3OR.js`
 
 ---
 
@@ -292,3 +296,22 @@ git push --force-with-lease origin master   # ← 唯一允许的 force，且必
 - `2026-12-09` 建文件。修 `first-time-guide-featured.test.ts` 的 TS2532
   （commit `c75d67b`，已推 `5620171`）；灰版已重新部署到 HEAD（实测 chunk 换新）；
   核实本地 `master` 指针偏移（`e17af3b` ≠ `origin/master`）。
+- `2026-12-10 00:20` **上线**：`git branch -f master origin/master` → `--no-ff` 合并为 `932011a` →
+  推送成功（`0f034d1..932011a`，`push_rc=0`）。生产实测：`index-C1_-A3OR.js`；
+  `FirstTimeGuide` chunk 含 `min-h-[96px]` / `text-[13px]` / `先随便看看全部模板`；
+  `export` chunk 含 `扫码获取同样模板！` + `anime-role-grid.pages.dev`；
+  `/t/oshi-2026` 两个域名均 200；`POST /api/save {}` → 400 `Invalid payload`（函数已加载，校验生效）。
+- `2026-12-10 00:30` **事故：新模板自己的校验把新模板拒了。**
+  `TEMPLATE_ID_PATTERN = /^[A-Za-z0-9_]{1,64}$/` 不含 `-`，而 `oshi-2026` 是第一个带 `-` 的内置 id。实测：
+  - `GET /api/stats/oshi-2026` → **400 `Invalid template ID`**
+  - `POST /api/save {templateId:"oshi-2026"}` → **400 `Invalid payload`**（前端会弹「保存失败」）
+  即新模板的存档 / 分享 / 统计整条链路都断了；经典模板不受影响，所以灰版手工验收没暴露。
+  修法：两处字符集加 `-`（`932011a` → `da38866`），并加守卫
+  `tests/template-id-charset.test.ts`（从源码取正则 + 拿 `TEMPLATES` 每个真实 id 逐个试 + 断言两处同一份）。
+  修复后实测 `GET /api/stats/oshi-2026` → **200 `{}`**（EMPTY：还没有存档/贡献者）。
+- `2026-12-10 00:40` **另一个既有问题（未修，与本轮发布无关）**：`/api/stats/<有数据的模板>`
+  全部 **503 `Statistics are temporarily unavailable`**（`getStats` 抛错且无缓存可降级）：
+  实测 `classic` / `9comic` / `extended` / `custom_1x1` 全中；`oshi-2026` 因走 EMPTY 分支反而 200。
+  证据：本轮对该文件的改动**只有一行注释**，且灰版（旧部署）同样 503 → 与发布无关，属 D1 侧。
+  **当前无用户可见影响**：`StatsCollapse.vue` 已无任何页面在用（`grep -rn StatsCollapse src` 只有它自己）；
+  `/api/trending` 与 `/api/trending-templates` 实测 200，热榜正常。
