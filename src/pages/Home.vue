@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted } from 'vue'
+import { onMounted } from 'vue'
 import GridPageShell from '~/components/GridPageShell.vue'
 import GuideModal from '~/components/GuideModal.vue'
 import FirstTimeGuide from '~/components/FirstTimeGuide.vue'
@@ -9,6 +9,7 @@ import TrendingGuideModal from '~/components/TrendingGuideModal.vue'
 import { useGridStore } from '~/stores/gridStore'
 import { useModalStore, MODAL_PRIORITY } from '~/stores/modalStore'
 import { TEMPLATES } from '~/logic/templates'
+import { usePageShellTitle } from '~/logic/displayTitle'
 import { tryShowTrending } from '~/logic/trendingTrigger'
 
 // Store
@@ -48,11 +49,8 @@ onMounted(() => {
   }
 })
 
-// 首页的「当前模板:」显示的是**模板名**（这个地方是给人选模板的）
-// 渲染页显示的是**用户标题**，语义见 docs/page-shell.md
-const currentTemplateName = computed(() => {
-    return TEMPLATES.find(t => t.id === currentTemplateId.value)?.name || '默认模板'
-})
+// 「当前模板:」按钮 = 换模板入口 → 显示模板名（兜底链统一在 logic/displayTitle.ts）
+const pageTitle = usePageShellTitle(store)
 
 function handleManualJoinGroup() {
   modalStore.openModal(FirstTimeGuide, {
@@ -118,7 +116,7 @@ function handleResetTags() {
 <template>
   <GridPageShell
     variant="home"
-    :title-text="currentTemplateName"
+    :title-text="pageTitle"
     @open-gallery="handleOpenGallery"
     @reset-tags="handleResetTags"
   >

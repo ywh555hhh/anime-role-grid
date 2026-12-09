@@ -19,6 +19,7 @@ import Footer from '~/components/Footer.vue'
 import GridEditor from '~/components/GridEditor.vue'
 import TemplateStats from '~/components/TemplateStats.vue'
 import { useGridStore } from '~/stores/gridStore'
+import { UNTITLED_TEMPLATE } from '~/logic/displayTitle'
 
 interface Props {
     variant: 'home' | 'view'
@@ -26,7 +27,11 @@ interface Props {
     showStats?: boolean
     /** 渲染页 true：显示「应援小贴士」。默认 = (variant === 'view') */
     showTip?: boolean
-    /** 页面标题（模板名 / 用户标题），由调用方决定语义 */
+    /**
+     * 「当前模板:」按钮里显示的字。
+     * 语义是"我现在用的是哪个模板"（点击打开模板画廊），所以调用方传的是**模板名**，
+     * 不是用户标题 —— 取值链统一在 `src/logic/displayTitle.ts`。
+     */
     titleText?: string
     /** 加载错误，透传给 GridEditor */
     error?: string
@@ -47,6 +52,11 @@ const emit = defineEmits<{
 const { isStreamerMode } = useGridStore()
 
 const statsVisible = computed(() => props.showStats ?? props.variant === 'view')
+/**
+ * 最后一道兜底：按钮里绝不能是空白。调用方已经走过 displayTitle 的链，
+ * 这里再兜一次是为了"以后谁传了个空字符串"不至于又把分享页变成空按钮。
+ */
+const displayTitleText = computed(() => props.titleText?.trim() || UNTITLED_TEMPLATE)
 const tipVisible = computed(() => props.showTip ?? props.variant === 'view')
 
 /**
@@ -95,12 +105,15 @@ const bgClass = computed(() => (props.variant === 'home' ? 'bg-white' : 'bg-gray
                     <div class="flex flex-col items-center gap-3 w-full mt-2">
                         <div class="flex items-center gap-2">
                         <img src="/logo.png" class="w-5 h-5 object-contain" />
+                        <!-- 文案保持「当前模板:」：这个按钮点下去是打开模板画廊（换模板）。
+                             "一个按钮不能同时表示当前模板和我的标题"，用户标题画在格子大标题上。 -->
                         <label class="text-sm text-black font-bold">当前模板:</label>
                         <button
+                            data-test="page-title"
                             @click="emit('open-gallery')"
                             class="flex items-center justify-center gap-2 bg-white border-2 border-black px-4 py-1.5 rounded-md text-sm font-bold min-w-[160px] transition-colors hover:border-primary hover:text-primary"
                         >
-                            <span>{{ titleText }}</span>
+                            <span>{{ displayTitleText }}</span>
                             <div i-carbon-chevron-right class="text-xs" />
                         </button>
                         </div>

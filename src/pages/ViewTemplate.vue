@@ -9,15 +9,18 @@ import TemplateGalleryModal from '~/components/TemplateGalleryModal.vue'
 import { useGridStore } from '~/stores/gridStore'
 import { useModalStore, MODAL_PRIORITY } from '~/stores/modalStore'
 import { tryShowTrending } from '~/logic/trendingTrigger'
+import { usePageShellTitle } from '~/logic/displayTitle'
 
 
 const route = useRoute()
 const id = route.params.id as string
 const store = useGridStore()
-const { loadTemplate, currentTitle, currentConfig, currentList } = store
+const { loadTemplate, currentConfig, currentList } = store
 const modalStore = useModalStore
 
 const error = ref('')
+// 「当前模板:」按钮 = 换模板入口 → 显示模板名（不是用户标题；用户标题画在格子大标题上）
+const pageTitle = usePageShellTitle(store)
 
 function handleOpenGallery() {
     tryShowTrending(() => {
@@ -82,7 +85,7 @@ onUnmounted(() => {
 <template>
   <GridPageShell
     variant="view"
-    :title-text="currentTitle"
+    :title-text="pageTitle"
     :error="error"
     show-stats
     show-tip

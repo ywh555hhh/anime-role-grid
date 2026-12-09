@@ -46,40 +46,64 @@ modalStore.openModal(Component, { show: true, onClose: () => modalStore.closeMod
 
 `showStats` / `showTip` 不传时默认跟随 `variant`（`view` → true），显式传值优先。
 
-## 4. 页面标题语义（**待拍板，本轮没有硬改**）
+## 4. 页面标题语义（2026-12 拍板）
 
-`GridPageShell` 只接一个 `titleText` prop，**传哪个由调用方决定**。
+### 4.1 结论：那个按钮上永远是**模板名**，不是用户标题
 
-现有代码事实（逐条可核对）：
+`GridPageShell` 的「当前模板:」按钮在**两页**点下去都是打开模板画廊（`emit('open-gallery')`
+→ `tryShowTrending()` → `TemplateGalleryModal`）。它是"我现在用的是哪个模板 / 我来换一个"
+的入口，不是"编辑我的标题"。
 
-| 位置 | 传的值 | 显示 |
-|---|---|---|
-| `Home.vue` | `currentTemplateName` | 模板名（`TEMPLATES.find(...).name`，兜底 `'默认模板'`） |
-| `ViewTemplate.vue` | `currentTitle` | 用户标题（`userDefinedTitles[currentTemplateId]`，未设置时是 `''`） |
-| `GridEditor` → 导出的图/画布 | `currentTitle \|\| currentConfig.defaultTitle` | 用户标题，兜底**模板的 defaultTitle**，不是模板 name |
+所以拍板：
 
-也就是说，需求里那条「页面标题 = 用户标题（`currentTitle`），为空时回落到模板 name」
-**与现有代码不符**：
+| 决定 | 理由 |
+|---|---|
+| 按钮文案保持「当前模板:」，**不改**成「标题:」 | 改叫「标题」但点开是画廊 = 一个按钮表示两件事，比现在更迷惑 |
+| `titleText` 传的是**模板名**，**不传用户标题** | 用户标题应该出现在"这张格子叫什么"的位置（格子画布的大标题，`GridEditor` 的 `mainTitle`），不是"当前模板"这个位置 |
+| 按钮内容**永不空白** | 分享页 `/t/:id` 原来在 `currentTitle === ''` 时是空按钮，这是本次要修的 bug |
 
-1. 渲染页的「当前模板:」按钮当前**没有兜底**，`currentTitle` 为空时这里就是空白；
-2. 首页显示的是**模板名**（因为那个按钮对首页用户是"我来换模板"的入口，显示用户标题会指错东西）；
-3. 全仓库的兜底链是 `currentTitle → currentConfig.defaultTitle`，从来没有 `→ currentTemplateName` 这一跳。
-
-按「跟现有代码不符先停下汇报」的约定，本轮**没有**把两页的取值改成同一条兜底链，
-只把取值点收敛成 `titleText` 一个 prop。等拍板后再改两行调用方即可：
+### 4.2 取值链只有一处：`src/logic/displayTitle.ts`
 
 ```ts
-// 若采用「user title，空则回落模板名」
-const pageTitle = computed(() => currentTitle.value || currentTemplateName.value)
+resolveDisplayTitle({ userTitle, defaultTitle, templateName })
+// 顺序：userTitle → defaultTitle → templateName → '未命名模板'（全空兜底）
+
+usePageShellTitle(store)   // 页面用的 computed：只喂 templateName / defaultTitle
 ```
 
-需要注意的副作用：首页那个 label 是「当前模板:」，一旦改成用户标题，文案也得跟着改（否则名不副实）。
+取值链、trim、兜底全在这一个文件里，**两页都不许自己 `||` 一遍**：
+
+```ts
+// Home.vue / ViewTemplate.vue 完全一致
+const pageTitle = usePageShellTitle(store)
+```
+
+```vue
+<GridPageShell :title-text="pageTitle" ... />
+```
+
+链里保留了 `userTitle` 这一段（同一函数），是给"展示这张格子的标题"的场合用的；
+`usePageShellTitle` 刻意不喂它，理由见 4.1。
+
+壳内部还有最后一道兜底：`titleText` 传空串/纯空格时渲染 `未命名模板`
+（`displayTitleText`），这样"以后谁传了个空值"也不会再把分享页变成空按钮。
+
+### 4.3 历史事实（为什么会有两个名字）
+
+| 位置 | 改之前 | 改之后 |
+|---|---|---|
+| `Home.vue` 的「当前模板:」 | `TEMPLATES.find(...).name`，兜底 `'默认模板'` | `usePageShellTitle(store)` |
+| `ViewTemplate.vue` 的「当前模板:」 | `currentTitle` 原值，**无兜底**，空串 → 空白按钮 | `usePageShellTitle(store)` |
+| `GridEditor` → 画布/导出的大标题 | `currentTitle \|\| currentConfig.defaultTitle` | **未动**（属 GridEditor 内部行为，本轮不碰；它少 `→ templateName` 这一跳，属另一个议题） |
 
 ## 5. 测试
+
 
 `src/tests/grid-page-shell.test.ts` 用源码守卫 + 挂载守卫钉住：
 
 - `ViewTemplate.vue` 不再出现 `showGuideModal` / `showFirstTimeGuide`；
 - 两页都调用 `modalStore.openModal`（渲染页 ≥ 2 次）；
 - `variant='view'` 渲染统计 + 小贴士，`variant='home'` 两者都不渲染；
-- 壳源码里没有「大家都在填」「加群交流」——这两个按钮只能从插槽进来。
+- 壳源码里没有「大家都在填」「加群交流」——这两个按钮只能从插槽进来；
+- 标题兜底：空 store（`currentTitle === ''` 且无 `currentConfig`）下 `titleText` 非空；
+  调用方传空串时壳渲染 `未命名模板`；`ViewTemplate.vue` 不再把裸 `currentTitle` 当按钮文案。

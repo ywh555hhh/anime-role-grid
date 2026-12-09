@@ -5,6 +5,8 @@ import { mount } from '@vue/test-utils'
 import { defineComponent, h } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import GridPageShell from '~/components/GridPageShell.vue'
+import { resolveDisplayTitle, usePageShellTitle, UNTITLED_TEMPLATE } from '~/logic/displayTitle'
+import { useGridStore } from '~/stores/gridStore'
 
 /**
  * 页面壳守卫（refactor/page-shell）
@@ -134,5 +136,55 @@ describe('首页独有按钮只从插槽进来', () => {
         await reset.trigger('click')
         expect(wrapper.emitted('open-gallery')).toHaveLength(1)
         expect(wrapper.emitted('reset-tags')).toHaveLength(1)
+    })
+})
+
+describe('标题兜底链：分享页不会出现空按钮', () => {
+    const titleTextOf = (wrapper: ReturnType<typeof mountShell>) =>
+        wrapper.find('[data-test="page-title"]').text().trim()
+
+    it('userTitle / defaultTitle / templateName 全空 → 未命名模板', () => {
+        expect(resolveDisplayTitle({ userTitle: '', defaultTitle: '', templateName: '' })).toBe(UNTITLED_TEMPLATE)
+        expect(resolveDisplayTitle({})).toBe(UNTITLED_TEMPLATE)
+        expect(resolveDisplayTitle({ userTitle: '   ', defaultTitle: null, templateName: undefined })).toBe(UNTITLED_TEMPLATE)
+    })
+
+    it('链顺序：userTitle → defaultTitle → templateName', () => {
+        expect(resolveDisplayTitle({ userTitle: '我的', defaultTitle: '默认', templateName: '模板' })).toBe('我的')
+        expect(resolveDisplayTitle({ userTitle: '  ', defaultTitle: '默认', templateName: '模板' })).toBe('默认')
+        expect(resolveDisplayTitle({ defaultTitle: '', templateName: '模板' })).toBe('模板')
+        // trim 后的值才算非空
+        expect(resolveDisplayTitle({ userTitle: '  我的  ', templateName: '模板' })).toBe('我的')
+    })
+
+    it('空 store（currentTitle 为空、无 currentConfig）→ 页面标题仍非空', () => {
+        setActivePinia(createPinia())
+        localStorage.clear()
+        sessionStorage.clear()
+        const store = useGridStore()
+        // 前提确认：用户标题确实是空字符串（渲染页原来就在这个状态下显示空白）
+        expect(store.currentTitle.value).toBe('')
+        expect(store.currentConfig.value?.defaultTitle).toBeUndefined()
+
+        const pageTitle = usePageShellTitle(store)
+        expect(pageTitle.value.trim().length).toBeGreaterThan(0)
+
+        const wrapper = mountShell({ variant: 'view', titleText: pageTitle.value })
+        expect(titleTextOf(wrapper).length).toBeGreaterThan(0)
+    })
+
+    it('就算调用方传空串，壳也不渲染空按钮（最后一道兜底）', () => {
+        const wrapper = mountShell({ variant: 'view', titleText: '   ' })
+        expect(wrapper.text()).toContain(UNTITLED_TEMPLATE)
+        expect(titleTextOf(wrapper).length).toBeGreaterThan(0)
+    })
+
+    it('两页都走同一个 usePageShellTitle，不再各自算标题', () => {
+        for (const src of [homeSrc(), viewSrc()]) {
+            expect(src).toContain('usePageShellTitle')
+        }
+        // 渲染页不再把裸的 currentTitle 当按钮文案
+        expect(viewSrc()).not.toContain(':title-text="currentTitle"')
+        expect(viewSrc()).not.toMatch(/TEMPLATES\.find/)
     })
 })
