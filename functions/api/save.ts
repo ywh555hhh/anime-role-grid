@@ -25,10 +25,13 @@ const MAX_BODY_BYTES = 64 * 1024;
 const MAX_ITEMS = 60;
 
 /**
- * templateId 允许的字符：内置模板（`classic`、`char_1x1`）与自定义模板
- * （5 位字母数字）都在这个范围内。先挡格式，避免把任意字符串送进 D1 查询。
+ * templateId 允许的字符：内置模板（`classic`、`char_1x1`、**`oshi-2026`**）与自定义模板
+ * （`custom_<行>x<列>`）都在这个范围内。先挡格式，避免把任意字符串送进 D1 查询。
+ *
+ * **必须包含 `-`**：2026-12-09 上线后实测，`oshi-2026` 因这条正则被拒 400，
+ * 新模板的存档/分享直接不可用。`-` 在缓存键与 D1 主键里都安全。
  */
-const TEMPLATE_ID_PATTERN = /^[A-Za-z0-9_]{1,64}$/;
+const TEMPLATE_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 
 /** 落库文本的长度上限：超出截断而不是拒绝（用户输入不该因为长一点就整个失败） */
 const MAX_LABEL_LENGTH = 60;

@@ -65,10 +65,14 @@ const CLIENT_MAX_AGE_SECONDS = 300
 const STATS_PERIOD = 'all'
 
 /**
- * templateId 允许的字符：内置模板（`classic`、`char_1x1`）与自定义模板（5 位字母数字）
- * 都在这个范围内。校验格式同时保证它不会污染内部缓存键（例如含 `/`、`?` 的 id）。
+ * templateId 允许的字符：内置模板（`classic`、`char_1x1`、**`oshi-2026`**）与自定义模板
+ * （`custom_<行>x<列>`）都在这个范围内。校验格式同时保证它不会污染内部缓存键
+ * （例如含 `/`、`?` 的 id）。
+ *
+ * **必须包含 `-`**：2026-12-09 上线后实测，`/api/stats/oshi-2026` 因这条正则返回
+ * 400 `Invalid template ID`（与 `save.ts` 同一份字符集，两边要一起改）。
  */
-const TEMPLATE_ID_PATTERN = /^[A-Za-z0-9_]{1,64}$/
+const TEMPLATE_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/
 
 /** 记录这份数据是什么时候取到的，用于判断缓存条目是否仍新鲜 */
 const HEADER_FETCHED_AT = 'x-snapshot-fetched-at'
