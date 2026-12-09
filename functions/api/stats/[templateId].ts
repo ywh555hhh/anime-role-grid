@@ -55,7 +55,7 @@ const CLIENT_MAX_AGE_SECONDS = 300
  * 统计接口只支持一个周期：`all`。
  *
  * 写入端 `workers/snapshot-refresh` 也只生成 `all`（见 refreshStats 的注释），
- * 前端（TemplateStats / gridStore）实际只请求 `all`。
+ * 前端（gridStore.loadStats，经 StatsCollapse 展示）实际只请求 `all`。
  *
  * 旧实现把 query 里的 `period` 原样拼进边缘缓存键和 statistics_cache 的主键，于是
  * `?period=x1`、`?period=x2`…… 每个新值都会：边缘缓存 miss → 快照表 miss →

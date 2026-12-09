@@ -87,8 +87,6 @@ onUnmounted(() => {
     variant="view"
     :title-text="pageTitle"
     :error="error"
-    show-stats
-    show-tip
     @open-gallery="handleOpenGallery"
     @reset-tags="handleResetTags"
   >

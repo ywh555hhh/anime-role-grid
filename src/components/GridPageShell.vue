@@ -7,26 +7,19 @@
  *         弹窗的**渲染**（由 App.vue 里的 ModalDispatcher 统一渲染 modalStore 队列）。
  *
  * 差异都用 props / 插槽显式表达，不在组件里按路由偷偷 if：
- *  - variant   : 'home' | 'view'，决定背景色（见下方 bgClass 注释）
- *  - showStats : 统计区（只有渲染页有）
- *  - showTip   : 应援小贴士（只有渲染页有）
- *  - titleText : 页面标题/模板名，由调用方决定传哪个（语义见 docs/page-shell.md）
+ *  - variant   : 'home' | 'view'，唯一的差异 —— 背景色（见下方 bgClass 注释）
+ *  - titleText : 「当前模板:」按钮上的字（语义见 docs/page-shell.md 第 4 节）
  *  - #extra-actions : 页面独有的按钮（首页头条那排入口等），壳里不写死
  */
 import { computed } from 'vue'
 import Header from '~/components/Header.vue'
 import Footer from '~/components/Footer.vue'
 import GridEditor from '~/components/GridEditor.vue'
-import TemplateStats from '~/components/TemplateStats.vue'
 import { useGridStore } from '~/stores/gridStore'
 import { UNTITLED_TEMPLATE } from '~/logic/displayTitle'
 
 interface Props {
     variant: 'home' | 'view'
-    /** 渲染页 true：显示 <TemplateStats />。默认 = (variant === 'view') */
-    showStats?: boolean
-    /** 渲染页 true：显示「应援小贴士」。默认 = (variant === 'view') */
-    showTip?: boolean
     /**
      * 「当前模板:」按钮里显示的字。
      * 语义是"我现在用的是哪个模板"（点击打开模板画廊），所以调用方传的是**模板名**，
@@ -37,12 +30,7 @@ interface Props {
     error?: string
 }
 
-// withDefaults 显式给 undefined：否则 Vue 会把「未传的 boolean」cast 成 false，
-// 我们就分不清"调用方没表态"和"调用方要求关掉"，variant 的默认差异会失效。
-const props = withDefaults(defineProps<Props>(), {
-    showStats: undefined,
-    showTip: undefined,
-})
+const props = defineProps<Props>()
 
 const emit = defineEmits<{
     (e: 'open-gallery'): void
@@ -51,13 +39,11 @@ const emit = defineEmits<{
 
 const { isStreamerMode } = useGridStore()
 
-const statsVisible = computed(() => props.showStats ?? props.variant === 'view')
 /**
  * 最后一道兜底：按钮里绝不能是空白。调用方已经走过 displayTitle 的链，
  * 这里再兜一次是为了"以后谁传了个空字符串"不至于又把分享页变成空按钮。
  */
 const displayTitleText = computed(() => props.titleText?.trim() || UNTITLED_TEMPLATE)
-const tipVisible = computed(() => props.showTip ?? props.variant === 'view')
 
 /**
  * 背景色这一轮**故意保留两页不同**：
@@ -83,20 +69,6 @@ const bgClass = computed(() => (props.variant === 'home' ? 'bg-white' : 'bg-gray
             @reset-tags="emit('reset-tags')"
         >
             <template #extra-actions>
-                 <!-- 应援小贴士（渲染页独有，props 显式打开） -->
-                 <div
-                    v-if="tipVisible"
-                    class="w-full bg-pink-50 border border-pink-100 rounded-lg p-3 mb-4 flex items-center gap-3 animate-pulse-slow"
-                 >
-                     <div class="p-1.5 bg-primary rounded-full text-white shrink-0">
-                         <div class="i-carbon-thumbs-up text-sm" />
-                     </div>
-                     <div class="flex-1">
-                         <div class="text-xs font-bold text-primary">应援小贴士:</div>
-                         <div class="text-[10px] text-gray-500 font-bold">点击<span class="mx-0.5 text-primary">“保存并生成图片”</span>即可自动为你的真爱投出一票！</div>
-                     </div>
-                 </div>
-
                  <div class="flex flex-col gap-2 mt-1 w-full items-center">
                     <!-- 页面独有的按钮 -->
                     <slot name="extra-actions"></slot>
@@ -130,9 +102,6 @@ const bgClass = computed(() => (props.variant === 'home' ? 'bg-white' : 'bg-gray
                 </div>
             </template>
         </GridEditor>
-
-        <!-- 统计区（渲染页独有，props 显式打开） -->
-        <TemplateStats v-if="statsVisible" />
     </div>
 
     <Footer v-if="!isStreamerMode" />

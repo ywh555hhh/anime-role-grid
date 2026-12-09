@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { mount } from '@vue/test-utils'
 import { defineComponent, h } from 'vue'
@@ -14,7 +14,7 @@ import { useGridStore } from '~/stores/gridStore'
  * 目标不是"看起来一致"，是**只有一套机制**：
  *  1. 渲染页的弹窗走 modalStore 队列，不再有本地 showXxx ref；
  *  2. 两页都通过 modalStore.openModal 开弹窗；
- *  3. 两页的差异（统计区 / 应援小贴士）只由 props 决定；
+ *  3. 数据统计 + 应援小贴士整块下线（2026-12 用户验收要求），两页都不许再出现；
  *  4. 首页独有的按钮只能从 #extra-actions 插槽进来，不许写进壳里。
  *
  * 说明：这里用源码守卫 + 挂载守卫双保险。GridEditor 依赖 cropperjs / mp4-muxer 等
@@ -39,7 +39,6 @@ const stubs = {
     GridEditor: GridEditorStub,
     Header: { template: '<header data-test="header" />' },
     Footer: { template: '<footer data-test="footer" />' },
-    TemplateStats: { template: '<div data-test="stats" />' },
 }
 
 type ShellProps = InstanceType<typeof GridPageShell>['$props']
@@ -73,34 +72,49 @@ describe('渲染页的弹窗收进 modalStore', () => {
     })
 })
 
-describe('GridPageShell 按 props 渲染差异', () => {
-    it('variant="view" 渲染统计 + 应援小贴士', () => {
-        const wrapper = mountShell({ variant: 'view', titleText: '我的动漫喜好果然有问题' })
-        expect(wrapper.find('[data-test="stats"]').exists()).toBe(true)
-        expect(wrapper.text()).toContain('应援小贴士')
-        expect(wrapper.text()).toContain('我的动漫喜好果然有问题')
+describe('数据统计 + 应援小贴士已整块下线', () => {
+    it('两个变体都不渲染统计区，也没有应援小贴士', () => {
+        for (const variant of ['home', 'view'] as const) {
+            const wrapper = mountShell({ variant, titleText: 'X' })
+            expect(wrapper.find('[data-test="stats"]').exists()).toBe(false)
+            expect(wrapper.text()).not.toContain('应援小贴士')
+            // 反向确认壳确实渲染了（不是空组件）
+            expect(wrapper.text()).toContain('X')
+        }
     })
 
-    it('variant="home" 两者都不渲染', () => {
-        const wrapper = mountShell({ variant: 'home', titleText: '2026 年度总结' })
-        expect(wrapper.find('[data-test="stats"]').exists()).toBe(false)
-        expect(wrapper.text()).not.toContain('应援小贴士')
-        expect(wrapper.text()).toContain('2026 年度总结')
+    it('壳源码里没有 TemplateStats / showStats / showTip / 应援小贴士', () => {
+        const src = shellSrc()
+        expect(src).not.toMatch(/TemplateStats/)
+        expect(src).not.toMatch(/showStats|showTip/)
+        expect(src).not.toContain('应援小贴士')
     })
 
-    it('显式 props 覆盖 variant 默认值', () => {
-        const onHome = mountShell({ variant: 'home', showStats: true, showTip: true })
-        expect(onHome.find('[data-test="stats"]').exists()).toBe(true)
-        expect(onHome.text()).toContain('应援小贴士')
-
-        const onView = mountShell({ variant: 'view', showStats: false, showTip: false })
-        expect(onView.find('[data-test="stats"]').exists()).toBe(false)
-        expect(onView.text()).not.toContain('应援小贴士')
+    it('ViewTemplate.vue 不再传 show-stats / show-tip', () => {
+        expect(viewSrc()).not.toMatch(/show-stats|show-tip/)
     })
 
-    it('背景色差异由 variant 决定（本轮允许保留不同）', () => {
+    it('TemplateStats.vue 组件文件已删除（不是藏起来）', () => {
+        expect(existsSync(resolve(__dirname, '../components/TemplateStats.vue'))).toBe(false)
+    })
+})
+
+describe('GridPageShell 的 variant 差异只剩背景色', () => {
+    it('背景色由 variant 决定', () => {
         expect(mountShell({ variant: 'home' }).find('div').classes()).toContain('bg-white')
         expect(mountShell({ variant: 'view' }).find('div').classes()).toContain('bg-gray-50')
+    })
+
+    it('同一份标题/按钮/插槽在两页表现一致（除背景色外无分支）', () => {
+        const pick = (variant: 'home' | 'view') => {
+            const w = mountShell({ variant, titleText: '同一个模板' })
+            return {
+                title: w.find('[data-test="page-title"]').text(),
+                buttons: w.findAll('button').map(b => b.text()),
+                slots: w.find('[data-test="grid-editor"]').exists(),
+            }
+        }
+        expect(pick('home')).toEqual(pick('view'))
     })
 })
 

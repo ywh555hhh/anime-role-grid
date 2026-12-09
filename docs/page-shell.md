@@ -32,19 +32,24 @@ modalStore.openModal(Component, { show: true, onClose: () => modalStore.closeMod
 | 外层背景（由 `variant` 决定） | 自动弹窗的**触发时机**（两页不同：首页每天首次弹 Guide 并链 `tryShowTrending()`，渲染页不自动弹） |
 | `<Header />`、`<GridEditor />`、`<Footer />` | `<GridEditor>` 内部行为 |
 | 「当前模板:」按钮 + 「重置当前模板所有标签」按钮 | `modalStore` 的优先级语义 |
-| `<TemplateStats />`（`showStats`） | 弹窗的渲染（在 `ModalDispatcher`） |
-| 应援小贴士（`showTip`） | |
+| | 弹窗的渲染（在 `ModalDispatcher`） |
 
-## 3. 允许保留的差异（都用 props / 插槽显式表达）
+> 2026-12 用户验收灰版后要求：**数据统计区 `<TemplateStats />` 与「应援小贴士」整块下线**
+> （"不需要这个功能"，不是先藏起来）。`TemplateStats.vue` 组件文件已删除，
+> `showStats` / `showTip` 两个 prop 一并移除，测试里改成断言**没有**。
+> 后端 `/api/stats/:id` 与 `gridStore.loadStats()` 未删（`StatsCollapse.vue` 仍在用），
+> `src/logic/statsOrder.ts` 也保留（`StatsCollapse.vue` 在用它的 `buildStatsSlotView`）。
+
+## 3. 两页的差异
+
+统计区与应援小贴士下线之后，**壳内部按 `variant` 分叉的地方只剩背景色一条**，
+其余差异都在页面自己的 `#extra-actions` 插槽里（壳不感知）。
 
 | 差异 | 表达方式 | 说明 |
 |---|---|---|
-| 背景色 `bg-white` vs `bg-gray-50` | `variant="home" \| "view"` | **本轮允许保留不同**，理由写在 `GridPageShell.vue` 的 `bgClass` 注释里（首页是编辑器要对齐白卡，渲染页是被分享的展示页要灰底衬托）。想统一时只改那一处 |
-| 统计区 | `show-stats` | 只有渲染页有 |
-| 应援小贴士 | `show-tip` | 只有渲染页有 |
+| 背景色 `bg-white`（home）vs `bg-gray-50`（view） | `variant="home" \| "view"` → `bgClass` | **唯一仍保留的 variant 差异**，理由写在 `GridPageShell.vue` 的 `bgClass` 注释里（首页是编辑器要对齐白卡，渲染页是被分享的展示页要灰底衬托）。想统一时只改那一处 |
 | 首页独有的「大家都在填」「加群交流」 | `#extra-actions` 插槽 | 壳里不写死这两个按钮 |
-
-`showStats` / `showTip` 不传时默认跟随 `variant`（`view` → true），显式传值优先。
+| 自动弹窗编排 | 留在各页 `onMounted` | 首页每天首次 Guide 并链 `tryShowTrending()`；渲染页不自动弹 |
 
 ## 4. 页面标题语义（2026-12 拍板）
 
@@ -98,12 +103,37 @@ const pageTitle = usePageShellTitle(store)
 
 ## 5. 测试
 
-
 `src/tests/grid-page-shell.test.ts` 用源码守卫 + 挂载守卫钉住：
 
 - `ViewTemplate.vue` 不再出现 `showGuideModal` / `showFirstTimeGuide`；
 - 两页都调用 `modalStore.openModal`（渲染页 ≥ 2 次）；
-- `variant='view'` 渲染统计 + 小贴士，`variant='home'` 两者都不渲染；
+- 两个 variant 都**不渲染**统计区 / 没有「应援小贴士」，`TemplateStats.vue` 文件不存在；
+- `variant` 分叉只剩背景色：同一 `titleText` 下两页的按钮文本、按钮集合、插槽渲染完全一致；
 - 壳源码里没有「大家都在填」「加群交流」——这两个按钮只能从插槽进来；
 - 标题兜底：空 store（`currentTitle === ''` 且无 `currentConfig`）下 `titleText` 非空；
   调用方传空串时壳渲染 `未命名模板`；`ViewTemplate.vue` 不再把裸 `currentTitle` 当按钮文案。
+
+## 6. 二维码：默认必须有
+
+用户口径（2026-12）：「除非刻意去关闭，不然都是默认有二维码的」。
+
+现状本来就是默认开，本次**只锁死不新增**：
+
+| 位置 | 现状 | 守卫 |
+|---|---|---|
+| `GridEditor.vue` | `const showQRCode = ref(true)` | `src/tests/qrcode-default-on.test.ts` |
+| `exportGridAsImage()` | `showQRCode: boolean = true`（第 11 个形参） | 同上 |
+| `GridEditor` → `exportGridAsImage(...)` | 末位传 `showQRCode.value`，没被丢掉 | 同上 |
+| `canvasDraw.ts` | 判据是 `showQRCode !== false`（"没被显式关掉"而不是"被显式打开"） | 同上 |
+
+### 6.1 两条已知路径（是行为，不是 bug）
+
+1. **视频导出没有二维码**：`src/logic/video-export.ts` 是自己画的逐格动画画布
+   （1080×1920 / `platform` 三档），**没有页脚水印区域**，整条路径不涉及 `qrCode`。
+   要加就得先给视频帧设计一个放二维码的位置 —— 属新功能，不在本次范围。
+   因此"图片有码、视频没码"是刻意现状，不要当成回归。
+2. **`variant === 'challenge'`（自定义模板）没有 `qrCodeUrl` 时，二维码编的是
+   `window.location.href`**：自定义模板没有稳定的 `/t/<id>` 可指，所以退回当前页地址。
+   - 在 `/create` 上传流程里由 `CreateTemplate.vue` 显式传入 `${origin}/t/<新 id>` 的码，不受影响；
+   - 如果**当前页是首页**（`/`），那二维码就指向首页。**这是已知行为，不是 bug**，扫码能回到站点，
+     只是回不到"那一格"。
