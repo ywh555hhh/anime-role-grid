@@ -22,21 +22,17 @@ import { bgmThumb, proxyImage } from "~/logic/imageUrl";
 import { waitForFonts } from "~/logic/fontReady";
 
 // ---------------------------------------------------------------- 与主站一致的像素规格
-
-/** 单元格宽度（主站 canvasDraw.ts 同值） */
-const CELL_WIDTH = 300;
-/** 单元格高度：由 THEME 的 120/187 长宽比算出 = 467.5 */
-const CELL_HEIGHT = CELL_WIDTH / THEME.layout.cellAspectRatio;
-/** 名字条高度：467.5 × 25/187 = 62.5 */
-const LABEL_HEIGHT = CELL_HEIGHT * THEME.layout.labelHeightRatio;
-/** 描边宽度 */
-const BORDER_WIDTH = 4;
-/** 画布内边距 */
-const PADDING = 60;
-/** 标题区高度（等同主站 standard 的 160） */
-const TITLE_HEIGHT = 160;
-/** 底部水印区高度（等同主站带二维码的 180） */
-const WATERMARK_HEIGHT = 180;
+// 值本身统一在 pixelSpec.ts（主站 canvasDraw.ts 用的是同一组常量）
+import {
+    BORDER_WIDTH,
+    CELL_HEIGHT,
+    CELL_WIDTH,
+    LABEL_HEIGHT,
+    PIXEL_PADDING as PADDING,
+    PIXEL_TITLE_HEIGHT as TITLE_HEIGHT,
+    PIXEL_QR_WATERMARK_HEIGHT as WATERMARK_HEIGHT,
+    PIXEL_WATERMARK_HEIGHT,
+} from "~/logic/pixelSpec";
 
 // ---------------------------------------------------------------- /hangla 特有
 
@@ -236,7 +232,7 @@ export async function drawHanglaBoard(
         0,
     );
     // 用户可以关掉二维码；关掉后底部只留一条窄水印
-    const watermarkHeight = qrUrl && showQr ? WATERMARK_HEIGHT : 60;
+    const watermarkHeight = qrUrl && showQr ? WATERMARK_HEIGHT : PIXEL_WATERMARK_HEIGHT;
     const canvasHeight =
         titleBlockHeight + gridHeight + watermarkHeight + PADDING;
 

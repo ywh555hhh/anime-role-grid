@@ -58,6 +58,7 @@ graph TD
 
 ### 🏗 架构与设计 (Architecture)
 *   [**Frontend_Architecture.md**](Frontend_Architecture.md): 前端组件拆分、UnoCSS 样式系统。
+*   [**page-shell.md**](page-shell.md): 页面壳 `<GridPageShell>`（首页/渲染页共用）、弹窗统一走 `modalStore`、页面标题语义。
 *   [**Database_Schema.md**](Database_Schema.md): D1 数据库表结构设计。
 *   [**Deployment_Guide.md**](Deployment_Guide.md): 如何发布到 Cloudflare Pages。
 *   [**Business_Architecture_Analysis.md**](Business_Architecture_Analysis.md): 商业价值与用户增长分析。

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { TEMPLATES } from '../../src/logic/templates';
+import { TEMPLATES } from '../../src/logic/templates/index';
 import { readBodyWithLimit } from '../_lib/request-body';
 import { serverError } from '../_lib/api-error';
 import { extractRefererHost, hashIpForPurpose } from '../_lib/privacy';

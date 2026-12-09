@@ -1,0 +1,30 @@
+# 构建产物与依赖
+dist/
+node_modules/
+.wrangler/
+coverage/
+
+# 快照/夹具：格式由生成器决定，手改会被等价性测试打回
+tests/fixtures/
+
+# 二进制与静态资源
+public/
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.gif
+*.ico
+*.mp4
+*.webm
+*.woff
+*.woff2
+
+# 数据与锁文件
+package-lock.json
+*.sql
+*.jsonl
+
+# 文档（本轮不动文档，避免和 feat/oshi-2026 抢同一批文件）
+*.md
+

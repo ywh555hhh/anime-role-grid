@@ -1,3 +1,63 @@
+<script lang="ts">
+import type { Template } from '~/logic/templates'
+
+// ===== 排序 / 过滤的纯逻辑 =====
+// 放在普通 <script> 里是为了能具名导出，供单测直接调用（无需挂载组件）。
+// @see src/tests/template-gallery-search.test.ts
+
+// 置顶顺序 = 显示顺序
+const PINNED: string[] = ['oshi-2026', 'anime_2026_jan', 'char_2026_jan', 'cup_size', 'xp_3x3']
+
+const normalize = (s: string) => s.toLowerCase()
+
+/** name / label / id 的大小写不敏感「包含」匹配；空关键词恒为 true */
+export function matchesKeyword(t: Template, keyword: string): boolean {
+    const kw = normalize(keyword.trim())
+    if (!kw) return true
+    return normalize(t.name).includes(kw)
+        || normalize(t.label ?? '').includes(kw)
+        || normalize(t.id).includes(kw)
+}
+
+export interface TemplateQuery {
+    category: Template['category'] | 'all'
+    subLabel: string
+    keyword: string
+    onlyRecommended: boolean
+}
+
+/** category ∩ subLabel ∩ keyword ∩ ⭐推荐，然后按 HOT/PINNED 排序（pinned 顺序见 PINNED） */
+export function filterTemplates(source: Template[], q: TemplateQuery): Template[] {
+    const list = source.filter(t => {
+        if (q.category !== 'all' && t.category !== q.category) return false
+        if (q.subLabel !== '全部' && t.label !== q.subLabel) return false
+        if (q.onlyRecommended && t.badge !== 'recommend') return false
+        return matchesKeyword(t, q.keyword)
+    })
+
+    return list.sort((a, b) => {
+        // 0. 置顶优先，且按 PINNED 数组顺序排。
+        // 置顶排在 HOT 之前：置顶是人工显式指定，必须无条件在最上面
+        // （新的 oshi-2026 没有 hot 字段，否则会被 hot 模板压在下面）。
+        const aIsPinned = PINNED.includes(a.id)
+        const bIsPinned = PINNED.includes(b.id)
+        if (aIsPinned && !bIsPinned) return -1
+        if (!aIsPinned && bIsPinned) return 1
+        if (aIsPinned && bIsPinned) return PINNED.indexOf(a.id) - PINNED.indexOf(b.id)
+
+        // 1. HOT 次之（仅「全部」分类下）
+        if (q.category === 'all') {
+            if (a.hot && !b.hot) return -1
+            if (!a.hot && b.hot) return 1
+        }
+
+        return 0
+    })
+}
+
+export { PINNED }
+</script>
+
 <script setup lang="ts">
 import { ref, computed, watch, onMounted } from 'vue'
 import { TEMPLATES, type TemplateCategory, type TemplateBadge } from '~/logic/templates'
@@ -35,6 +95,8 @@ const emit = defineEmits(['close', 'select'])
 
 const activeCategory = ref<TemplateCategory | 'all'>('all')
 const activeSubLabel = ref<string>('全部')
+const searchKeyword = ref('')
+const onlyRecommended = ref(false)
 
 const CATEGORY_MAP: Record<TemplateCategory | 'all', string> = {
   all: '全部', // NEW
@@ -56,7 +118,7 @@ watch(activeCategory, () => {
   activeSubLabel.value = '全部'
 })
 
-// Get templates for current category
+// Get templates for current category（子标签候选项基于此，避免搜索后标签抖动）
 const categoryTemplates = computed(() => {
   if (activeCategory.value === 'all') {
       return [...TEMPLATES] // Return raw list, sorting happens in filteredTemplates
@@ -73,46 +135,17 @@ const subLabels = computed(() => {
   return ['全部', ...Array.from(labels)]
 })
 
-// Final filtered list
-const filteredTemplates = computed(() => {
-  let list = categoryTemplates.value
-  if (activeSubLabel.value !== '全部') {
-    list = list.filter(t => t.label === activeSubLabel.value)
-  }
+// Final filtered list：category ∩ subLabel ∩ 搜索词 ∩ ⭐推荐
+const filteredTemplates = computed(() => filterTemplates(categoryTemplates.value, {
+  category: activeCategory.value,
+  subLabel: activeSubLabel.value,
+  keyword: searchKeyword.value,
+  onlyRecommended: onlyRecommended.value,
+}))
 
-  // --- Sorting Logic ---
-  return list.sort((a, b) => {
-    // 0. Priority: HOT (If All Category)
-    // If we are in 'all' mode, HOT items come first.
-    // If not in 'all' mode, we usually heavily rely on manual order or Pinned.
-    // Let's make HOT priority universal? Or just for All?
-    // User requested "Convenient to pick hottest".
-    if (activeCategory.value === 'all') {
-        if (a.hot && !b.hot) return -1
-        if (!a.hot && b.hot) return 1
-    }
-
-    // 1. Pinned (New Templates)
-    const PINNED = ['anime_2026_jan', 'char_2026_jan', 'cup_size', 'xp_3x3']
-    // We want found items to be first. 
-    // If a is in list (idx >= 0) and b is not -> a first
-    // Actually using includes is easier for boolean sort
-    const aIsPinned = PINNED.includes(a.id)
-    const bIsPinned = PINNED.includes(b.id)
-
-    if (aIsPinned && !bIsPinned) return -1
-    if (!aIsPinned && bIsPinned) return 1
-    
-    // If both pinned, preserve PINNED array order?
-    // indexOf returns 0, 1, 2... 
-    // We want lower index first.
-    if (aIsPinned && bIsPinned) {
-         return PINNED.indexOf(a.id) - PINNED.indexOf(b.id)
-    }
-
-    return 0
-  })
-})
+const hasActiveFilters = computed(() =>
+  searchKeyword.value.trim() !== '' || onlyRecommended.value || activeCategory.value !== 'all' || activeSubLabel.value !== '全部'
+)
 
 const trendingMap = ref<Record<string, number>>({})
 
@@ -180,6 +213,36 @@ onMounted(async () => {
                 </button>
              </div>
 
+             <!-- 搜索 + ⭐推荐 快捷筛选 -->
+             <div class="flex items-center gap-2 mb-3 flex-wrap">
+                <div class="relative flex-1 min-w-[180px]">
+                  <div i-carbon-search class="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 text-sm" />
+                  <input
+                    v-model="searchKeyword"
+                    type="text"
+                    placeholder="搜索模板名称 / 标签 / ID"
+                    class="w-full pl-9 pr-8 py-2 rounded-xl text-sm bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-200 placeholder:text-gray-400 focus:outline-none focus:border-primary focus:bg-white dark:focus:bg-gray-900 transition-colors"
+                  >
+                  <button
+                    v-if="searchKeyword"
+                    class="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-full text-gray-400 hover:text-gray-600 hover:bg-gray-200 dark:hover:bg-gray-700"
+                    title="清空搜索"
+                    @click="searchKeyword = ''"
+                  >
+                    <div i-carbon-close class="text-xs" />
+                  </button>
+                </div>
+                <button
+                  class="px-3 py-2 rounded-xl text-sm font-bold border transition-all shrink-0 flex items-center gap-1"
+                  :class="onlyRecommended ? 'bg-yellow-100 text-yellow-700 border-yellow-300' : 'bg-white dark:bg-gray-800 text-gray-500 border-gray-200 dark:border-gray-700 hover:border-yellow-300 hover:text-yellow-600'"
+                  :aria-pressed="onlyRecommended"
+                  @click="onlyRecommended = !onlyRecommended"
+                >
+                  <span>⭐</span><span>推荐</span>
+                </button>
+                <span class="text-xs text-gray-400 shrink-0">{{ filteredTemplates.length }} 个</span>
+             </div>
+
              <!-- Sub Label Tabs -->
              <div v-if="subLabels.length > 1" class="flex flex-wrap gap-2">
                 <button
@@ -196,7 +259,21 @@ onMounted(async () => {
 
           <!-- Grid Area -->
           <div class="flex-1 p-6 overflow-y-auto scrollbar-thin">
-            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            <!-- 空结果：不允许白屏 -->
+            <div v-if="filteredTemplates.length === 0" class="h-full flex flex-col items-center justify-center text-center gap-3 py-16">
+              <div i-carbon-catalog class="text-4xl text-gray-300" />
+              <div class="text-gray-500 dark:text-gray-400 font-bold">没有匹配的模板</div>
+              <div class="text-xs text-gray-400">试试换个关键词，或清空筛选条件</div>
+              <button
+                v-if="hasActiveFilters"
+                class="mt-1 px-3 py-1.5 rounded-full text-xs font-bold border border-gray-200 dark:border-gray-700 text-gray-500 hover:border-primary hover:text-primary transition-colors"
+                @click="searchKeyword = ''; onlyRecommended = false; activeCategory = 'all'; activeSubLabel = '全部'"
+              >
+                清除全部筛选
+              </button>
+            </div>
+
+            <div v-else class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
               <button
                 v-for="template in filteredTemplates"
                 :key="template.id"

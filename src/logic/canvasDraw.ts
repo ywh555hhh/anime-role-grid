@@ -3,13 +3,18 @@ import { TEMPLATES } from "~/logic/templates";
 import { THEME } from "~/logic/constants/theme";
 import { proxyImage } from "~/logic/imageUrl";
 import { waitForFonts } from "~/logic/fontReady";
-
-// Constants derived from THEME for static export
-// We keep CELL_WIDTH = 300 to maintain the high resolution for static image export
-const CELL_WIDTH = 300;
-const CELL_HEIGHT = CELL_WIDTH / THEME.layout.cellAspectRatio;
-const BORDER_WIDTH = 4;
-const LABEL_HEIGHT = CELL_HEIGHT * THEME.layout.labelHeightRatio;
+// 像素规格统一放在 pixelSpec.ts（值逐字相同，只是不再各写一份）
+import {
+    BORDER_WIDTH,
+    CELL_HEIGHT,
+    CELL_WIDTH,
+    LABEL_HEIGHT,
+    PIXEL_PADDING,
+    PIXEL_TITLE_HEIGHT,
+    PIXEL_CHALLENGE_TITLE_HEIGHT,
+    PIXEL_WATERMARK_HEIGHT,
+    PIXEL_QR_WATERMARK_HEIGHT,
+} from "~/logic/pixelSpec";
 
 /**
  * 单张图片的客户端加载超时（毫秒）。
@@ -20,8 +25,16 @@ const LABEL_HEIGHT = CELL_HEIGHT * THEME.layout.labelHeightRatio;
  */
 const IMAGE_LOAD_TIMEOUT_MS = 25_000;
 
-const STANDARD_WATERMARK_HEIGHT = 60;
-const STANDARD_QR_WATERMARK_HEIGHT = 180;
+const STANDARD_WATERMARK_HEIGHT = PIXEL_WATERMARK_HEIGHT;
+const STANDARD_QR_WATERMARK_HEIGHT = PIXEL_QR_WATERMARK_HEIGHT;
+
+/**
+ * 二维码旁边的那行小字。
+ *
+ * 不说"扫码查看网址"（没人关心网址），而说"获取同样模板"——
+ * 扫码的人关心的是"我能不能也做一张一样的"。
+ */
+const QR_CAPTION = "扫码获取同样模板！";
 
 interface DrawOptions {
     list: GridItem[];
@@ -98,7 +111,7 @@ export class CanvasGenerator {
         creator?: string,
     ): { mode: "horizontal" | "vertical"; height: number } {
         // Measure Components
-        const padding = 60;
+        const padding = PIXEL_PADDING;
         const safeWidth = width - padding * 2;
 
         // 1. Brand Width (Logo 50 + Text ~200 + Gap 20)
@@ -206,8 +219,8 @@ export class CanvasGenerator {
             options.showQRCode !== false &&
             !!options.qrCodeUrl;
         const gridHeight = rows * actualCellHeight;
-        const titleHeight = isChallenge ? 250 : 160;
-        const padding = 60;
+        const titleHeight = isChallenge ? PIXEL_CHALLENGE_TITLE_HEIGHT : PIXEL_TITLE_HEIGHT;
+        const padding = PIXEL_PADDING;
         const canvasWidth = gridWidth + padding * 2;
 
         // Calculate Footer Layout ahead of time
@@ -578,6 +591,17 @@ export class CanvasGenerator {
                     STANDARD_QR_WATERMARK_HEIGHT +
                     (STANDARD_QR_WATERMARK_HEIGHT - qrSize) / 2;
                 this.ctx.drawImage(qr, qrX, qrY, qrSize, qrSize);
+
+                // 二维码旁边一行小字：告诉扫码的人"这张图能复现"。
+                // 为什么需要它：这张图主要靠群/朋友圈传播，很多人不知道二维码是干嘛的；
+                // 而二维码编的是 pages.dev 地址（QQ/微信能打开，见 logic/share.ts）。
+                this.ctx.save();
+                this.ctx.textAlign = "left";
+                this.ctx.textBaseline = "middle";
+                this.ctx.fillStyle = THEME.colors.watermark;
+                this.ctx.font = `${Math.round(fontSize * 0.62)}px ${THEME.typography.fontFamily}`;
+                this.ctx.fillText(QR_CAPTION, qrX + qrSize + 14, qrY + qrSize / 2);
+                this.ctx.restore();
 
                 this.ctx.textAlign = "right";
                 this.ctx.font = `bold ${fontSize}px ${THEME.typography.fontFamily}`;

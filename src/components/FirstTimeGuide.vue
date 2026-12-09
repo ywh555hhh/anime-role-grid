@@ -1,9 +1,36 @@
 <script setup lang="ts">
+import { computed } from 'vue'
+import { TEMPLATES } from '~/logic/templates'
 defineProps<{
   show: boolean
 }>()
 
-const emit = defineEmits(['close'])
+const emit = defineEmits(['close', 'select'])
+
+/**
+ * 弹窗里推荐哪三个模板 —— **由人指定**，不是按填写量算的。
+ *
+ * 当前选择：2026 年度总结（新推的）+ 经典 + 构成我人生的 9 部漫画。
+ *
+ * 为什么不用 `/api/trending-templates` 的填写量来选：那是历史积累，
+ * 新模板永远排不上（classic 三万多、新模板是 0），弹窗里就永远只有老面孔。
+ * 想换推荐，只改这一行数组。
+ */
+const FEATURED_IDS = ['oshi-2026', 'classic', '9comic']
+
+/** 取模板真身（名字 / 格数 / 前几个槽位）；模板不存在就跳过，绝不让弹窗空掉 */
+const featured = computed(() =>
+  FEATURED_IDS.map((id) => TEMPLATES.find((t) => t.id === id))
+    .filter((t): t is NonNullable<typeof t> => !!t)
+    .map((t) => ({
+      id: t.id,
+      name: t.name.replace(/\s*[(（][0-9]x[0-9][)）]\s*$/, ''),
+      cols: Number(t.cols) || 3,
+      rows: Math.max(1, Math.round(t.items.length / (Number(t.cols) || 3))),
+      preview: t.items.slice(0, 2).join(' · '),
+      badge: t.badge,
+    })),
+)
 
 const GROUP_LINK = 'https://qm.qq.com/q/Jkf6Vgmyw8'
 const BILIBILI_LINK = 'https://space.bilibili.com/36078469'
@@ -43,32 +70,29 @@ const BILIBILI_LINK = 'https://space.bilibili.com/36078469'
 
         <!-- Content -->
         <div class="p-4 overflow-y-auto flex-1 min-h-0 scrollbar-thin">
-           <!-- Hot Templates -->
+           <!-- 推荐模板（数据驱动；点一下直接开始做，不是"点一下关掉"）
+                 手机优先：整张卡 ≥96px 高、名字 13px、预览 11px —— 拇指够得着、不用眯眼 -->
            <div class="mb-4">
-             <div class="text-xs font-bold text-gray-400 mb-2">热门模板</div>
+             <div class="text-xs font-bold text-gray-400 mb-2">推荐模板</div>
              <div class="grid grid-cols-3 gap-2">
                <button
-                 @click="emit('close')"
-                 class="p-3 rounded-xl border-2 border-gray-100 dark:border-gray-700 hover:border-primary bg-white dark:bg-gray-800 text-center transition-all hover:shadow-md flex flex-col items-center gap-1"
+                 v-for="tpl in featured"
+                 :key="tpl.id"
+                 @click="emit('select', tpl.id); emit('close')"
+                 class="min-h-[96px] p-2.5 rounded-xl border-2 border-gray-100 dark:border-gray-700 hover:border-primary active:scale-[0.98] bg-white dark:bg-gray-800 flex flex-col items-center justify-center gap-1 transition-all"
                >
-                 <div class="i-carbon-user-avatar text-2xl text-primary" />
-                 <div class="text-[10px] font-bold text-gray-700 dark:text-gray-200 leading-tight">我的动漫人物<br>喜好果然有问题</div>
-               </button>
-               <button
-                 @click="emit('close')"
-                 class="p-3 rounded-xl border-2 border-gray-100 dark:border-gray-700 hover:border-primary bg-white dark:bg-gray-800 text-center transition-all hover:shadow-md flex flex-col items-center gap-1"
-               >
-                 <div class="i-carbon-book text-2xl text-primary" />
-                 <div class="text-[10px] font-bold text-gray-700 dark:text-gray-200 leading-tight">构成我人生的<br>9 部漫画</div>
-               </button>
-               <button
-                 @click="emit('close')"
-                 class="p-3 rounded-xl border-2 border-gray-100 dark:border-gray-700 hover:border-primary bg-white dark:bg-gray-800 text-center transition-all hover:shadow-md flex flex-col items-center gap-1"
-               >
-                 <div class="i-carbon-list text-2xl text-primary" />
-                 <div class="text-[10px] font-bold text-gray-700 dark:text-gray-200 leading-tight">Bro 懂我的<br>XP</div>
+                 <div class="text-[13px] leading-none">{{ tpl.badge === 'recommend' ? '⭐' : (tpl.id === 'classic' ? '🏆' : '📚') }}</div>
+                 <div class="text-[13px] font-bold text-gray-800 dark:text-gray-100 leading-tight">{{ tpl.name }}</div>
+                 <div class="text-[11px] text-gray-400 leading-tight">{{ tpl.cols }}×{{ tpl.rows }} 格</div>
+                 <div class="text-[11px] text-gray-400 leading-tight text-center line-clamp-2">{{ tpl.preview }}</div>
                </button>
              </div>
+             <button
+               @click="emit('close')"
+               class="w-full mt-2 py-1.5 text-[12px] text-gray-400 hover:text-primary transition-colors"
+             >
+               先随便看看全部模板 →
+             </button>
            </div>
 
            <!-- Join Group CTA -->

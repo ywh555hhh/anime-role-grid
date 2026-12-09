@@ -5,7 +5,17 @@ import { api } from '~/services/api'
 import type { BgmSearchResultItem } from '~/types'
 import Cropper from 'cropperjs'
 import 'cropperjs/dist/cropper.css'
-import { proxyImage } from '~/logic/imageUrl'
+import { bgmThumb, proxyImage } from '~/logic/imageUrl'
+import {
+  DEFAULT_TRENDING_PERIOD,
+  TRENDING_PERIODS,
+  YEAR_TOP_FALLBACK_TEXT,
+  isYearTopPeriod,
+  normalizeYearTop,
+  yearTopTitle,
+  type TrendingPeriod,
+} from '~/logic/yearTop'
+import yearTopSnapshot from '~/data/bgm-2026-top.json'
 
 const props = defineProps<{
     mode?: 'single' | 'streamer'
@@ -32,9 +42,31 @@ const otherTrending = computed(() => trendingList.value.find((item: any) => item
 /** 可以点进搜索/添加的具名候选（桶不在里面；只认服务端写的 `other` 标记，不认 id/名字） */
 const rankedTrending = computed(() => trendingList.value.filter((item: any) => item.other !== true))
 // UX优化: 记住用户上次选择的热门榜单周期，避免每次都要重新点击
-const activePeriod = useStorage<'12h' | '24h' | 'week' | 'all'>('anime-grid-trending-period', 'week')
+// 默认 = 2026 新番（静态快照，见 src/logic/yearTop.ts），日/周/总仍走 /api/trending
+const activePeriod = useStorage<TrendingPeriod>('anime-grid-trending-period', DEFAULT_TRENDING_PERIOD)
+
+// 老版本存过 '12h' 这类已下线的周期：不在当前 tab 列表里就回到默认，
+// 否则会有一个「选中态全灭、请求打一个不存在的维度」的状态。
+if (!TRENDING_PERIODS.some((p) => p.key === activePeriod.value)) {
+  activePeriod.value = DEFAULT_TRENDING_PERIOD
+}
+
+/**
+ * 2026 快照归一化结果。快照缺失/为空/损坏时是 `[]`——界面显示兜底文案，
+ * 日/周/总三个 tab 仍然可用，一个维度坏了不牵连整块热榜。
+ */
+const yearTopList = normalizeYearTop(yearTopSnapshot)
+const yearTopFailed = yearTopList.length === 0
+
+/** 当前是否处于 2026 快照 tab（此时不该打 /api/trending） */
+const isYearTopTab = computed(() => isYearTopPeriod(activePeriod.value))
 
 async function fetchTrending() {
+  // 2026 tab 读静态快照，不发请求
+  if (isYearTopTab.value) {
+    trendingLoading.value = false
+    return
+  }
   trendingLoading.value = true
   try {
     const res = await fetch(`/api/trending?period=${activePeriod.value}`)
@@ -497,18 +529,99 @@ onMounted(() => {
                 </div>
                 <div class="flex bg-gray-100 rounded-lg p-1 gap-1">
                     <button 
-                        v-for="p in ['week', '24h', 'all']" 
-                        :key="p"
+                        v-for="p in TRENDING_PERIODS" 
+                        :key="p.key"
                         class="px-3 py-1 text-xs font-bold rounded-md transition-all flex items-center justify-center min-w-[3em]"
-                        :class="activePeriod === p ? 'bg-white text-primary shadow-sm' : 'text-gray-500 hover:text-gray-700'"
-                        @click="activePeriod = p as any"
+                        :class="activePeriod === p.key ? 'bg-white text-primary shadow-sm' : 'text-gray-500 hover:text-gray-700'"
+                        @click="activePeriod = p.key"
                     >
-                        {{ p === '24h' ? '日榜' : p === 'week' ? '周榜' : '总榜' }}
+                        {{ p.label }}
                     </button>
                 </div>
             </div>
             
-            <div v-if="trendingLoading" class="flex justify-center py-12">
+            <!-- 2026 新番：静态快照（Bangumi heat Top 100），零请求 -->
+            <div v-if="isYearTopTab">
+                <div v-if="yearTopFailed" class="text-center py-12 flex flex-col items-center gap-3">
+                    <div class="i-carbon-warning-alt text-4xl text-gray-200" />
+                    <p class="text-gray-500 text-xs leading-relaxed max-w-xs">
+                        {{ YEAR_TOP_FALLBACK_TEXT }}（可能是榜单快照缺失或为空）。
+                        日榜 / 周榜 / 总榜不受影响，可以在上面切换。
+                    </p>
+                </div>
+                <!-- 与日 / 周 / 总同一个卡片规格：手机 3 列、封面 + 名字、点一下填格子 -->
+                <div v-else class="flex flex-col gap-4">
+                    <!-- Top 3：更大的角标，与日/周/总保持一致 -->
+                    <div class="grid grid-cols-3 gap-3">
+                        <div
+                            v-for="(item, index) in yearTopList.slice(0, 3)"
+                            :key="item.id"
+                            class="relative group cursor-pointer"
+                            @click="handleAdd({
+                                id: item.id,
+                                name: yearTopTitle(item),
+                                images: { large: item.image, medium: item.image_medium, grid: item.image_grid },
+                            } as any, $event)"
+                        >
+                            <div
+                                class="w-full aspect-[2/3] overflow-hidden rounded-xl bg-gray-100 relative shadow-md border-2"
+                                :class="index === 0 ? 'border-yellow-400 ring-2 ring-yellow-200' : (index === 1 ? 'border-gray-300' : 'border-orange-300')"
+                            >
+                                <div
+                                    class="absolute top-0 left-0 z-10 px-2 py-1 text-xs font-black text-white rounded-br-xl shadow-sm flex items-center gap-1"
+                                    :class="index === 0 ? 'bg-gradient-to-r from-yellow-400 to-yellow-600' : (index === 1 ? 'bg-gradient-to-r from-gray-300 to-gray-500' : 'bg-gradient-to-r from-orange-300 to-orange-500')"
+                                >
+                                    <div v-if="index === 0" class="i-carbon-trophy" />
+                                    <span>NO.{{ index + 1 }}</span>
+                                </div>
+                                <img
+                                    :src="proxyImage(bgmThumb(item.image, 400))"
+                                    class="w-full h-full object-cover object-top group-hover:scale-105 transition-transform duration-500"
+                                    loading="lazy"
+                                    referrerpolicy="no-referrer"
+                                    :alt="yearTopTitle(item)"
+                                >
+                                <div class="absolute bottom-0 left-0 right-0 bg-gradient-to-t from-black/90 via-black/50 to-transparent p-2 pt-8">
+                                    <p class="text-white text-sm font-bold truncate text-center">{{ yearTopTitle(item) }}</p>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- 4 名以后：3 / 4 / 5 列，小角标 -->
+                    <div v-if="yearTopList.length > 3" class="grid grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
+                        <div
+                            v-for="(item, index) in yearTopList.slice(3)"
+                            :key="item.id"
+                            class="relative group cursor-pointer"
+                            @click="handleAdd({
+                                id: item.id,
+                                name: yearTopTitle(item),
+                                images: { large: item.image, medium: item.image_medium, grid: item.image_grid },
+                            } as any, $event)"
+                        >
+                            <div class="w-full aspect-[2/3] rounded-lg overflow-hidden bg-gray-100 relative shadow-sm border border-gray-100 group-hover:border-primary transition-colors">
+                                <span class="absolute top-0 left-0 z-10 bg-black/60 text-white text-[10px] px-1.5 rounded-br-lg font-bold">{{ index + 4 }}</span>
+                                <img
+                                    :src="proxyImage(bgmThumb(item.image, 200))"
+                                    class="w-full h-full object-cover object-top group-hover:scale-105 transition-transform duration-300"
+                                    loading="lazy"
+                                    referrerpolicy="no-referrer"
+                                    :alt="yearTopTitle(item)"
+                                >
+                                <div class="absolute bottom-0 left-0 right-0 bg-black/60 p-1">
+                                    <p class="text-white text-[10px] font-bold truncate text-center">{{ yearTopTitle(item) }}</p>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                <p class="text-[10px] text-gray-400 mt-3 px-1">
+                    按 Bangumi 2026 年番剧热度排序（sort=heat，非收藏数排序），点一下直接填格子。
+                </p>
+            </div>
+
+            <div v-else-if="trendingLoading" class="flex justify-center py-12">
                  <div i-carbon-circle-dash class="animate-spin text-3xl text-gray-300" />
             </div>
 
