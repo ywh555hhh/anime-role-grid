@@ -11,8 +11,9 @@
 
 | 项 | 事实 |
 | --- | --- |
-| 分支 | `12-9-feature`，HEAD `0fe111b` |
-| 远端 | `origin/12-9-feature` = `0fe111b`（一致） |
+| 分支 | `12-9-feature`，HEAD `7ca85c4` |
+| 远端 | `origin/12-9-feature` = `7ca85c4`（一致，`push_rc=0`） |
+| 相对 master 的 commit | **26 个** = 23 个功能/重构（含一条 PRD 文档）+ 本轮 3 个（构建修复 + 本文档） |
 | 生产 | `master`（本地）/ `origin/master` = **`0f034d1`** |
 | 灰版 | `https://12-9-feature.anime-role-grid.pages.dev/`（HTTP 200） |
 | 灰版**实际部署的代码** | 推送 `5620171` 后已重新部署，实测首页 bundle 换成 `index-C1_-A3OR.js`，且
@@ -21,6 +22,10 @@
 | `npx vitest run` | 74 文件 / 466 测试，**2 红**（`trending-diagnose-script`、`hangla-tier-ring-inset`），两者在 `origin/master` 上逐字节相同 → **master 既有的 CRLF 问题** |
 | 三条功能守卫 | `grep -c otherTrending src/components/Search.vue` = **4**；`src/logic/statsOrder.ts` **存在**；`grep -rho isSuppressedStats src/components/ \| wc -l` = **3** |
 | 模板总数 | 静态 118 + `oshi-2026` = 119，加自定义 30 = **149** |
+| 后端 / DB | **无迁移、无 schema、无行为变更**。`functions/` 只有两处：`save.ts` 的 import 改成
+`templates/index`（模板拆目录后的必然产物，解析结果同一个模块）+ `stats/[templateId].ts` **只改注释** |
+| 合并方式 | `origin/master` 是 HEAD 的**祖先**（可快进）—— 但仍用 `--no-ff` 造合并 commit，
+理由见 §4.2（快进后没有单个可 revert 的 M） |
 
 ---
 
@@ -199,8 +204,9 @@ git push origin master               # 不许 force
 3. 「⋯」→ **Rollback to this deployment**。
 4. 刷新 `https://oshigrid.me` 确认回到旧版。
 
-> 这一步只回滚**静态前端**。本次 22 个 commit **没有任何 `functions/` 与 D1 变更**
-> （已核实：无新迁移、无 schema 改动），所以**不需要**回滚 Worker / 数据库。
+> 这一步只回滚**静态前端**。本次无迁移、无 schema 变更；`functions/` 只有两处：
+> `save.ts` 的 import 改成 `templates/index`（行为相同）+ 一处注释 —— 所以**不强行**回滚
+> Worker；但若保存接口异常，可与 4.1 同时把 Worker 跟着 master 回退（两者同仓同部署）。
 
 ### 4.2 稳妥路径 · git 回滚（保留历史，可追溯）
 
@@ -275,6 +281,9 @@ git push --force-with-lease origin master   # ← 唯一允许的 force，且必
    排序规则是"PINNED 按数组顺序排在 HOT 之前"。描述里的 `PINNED[0]` 成立，但别误以为只置顶一个。
 5. **两个红灯的成因** 不是"断言失败/脚本坏了"，而是 **Windows CRLF**（§5.1）。
    修法不同：加 `.gitattributes` + 重规范化，而不是改断言。
+6. **"22 个 commit"** —— 实际是 **23 个**（多一条 `e17af3b docs: PRD`），本轮又 +3。
+7. **"没有任何 `functions/` 变更"**（我上一版写错了）—— 有两处，见 §0 表：
+   一处 import 路径（拆目录必需）、一处注释；**没有行为变更**。
 
 ---
 
