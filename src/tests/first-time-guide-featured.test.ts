@@ -17,7 +17,7 @@ describe('首页每日弹窗的推荐模板', () => {
     it('推荐的是 oshi-2026 / classic / 9comic 这三个', () => {
         const m = src.match(/const FEATURED_IDS = \[([^\]]+)\]/)
         expect(m).toBeTruthy()
-        const ids = m![1].split(',').map((x) => x.trim().replace(/['"]/g, ''))
+        const ids = (m![1] ?? '').split(',').map((x) => x.trim().replace(/['"]/g, ''))
         expect(ids).toEqual(['oshi-2026', 'classic', '9comic'])
     })
 
