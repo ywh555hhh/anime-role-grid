@@ -15,7 +15,8 @@
 | 远端 | `origin/12-9-feature` = `0fe111b`（一致） |
 | 生产 | `master`（本地）/ `origin/master` = **`0f034d1`** |
 | 灰版 | `https://12-9-feature.anime-role-grid.pages.dev/`（HTTP 200） |
-| 灰版**实际部署的代码** | **`4c92808`，不是 HEAD `0fe111b`**（见 §5.2） |
+| 灰版**实际部署的代码** | 推送 `5620171` 后已重新部署，实测首页 bundle 换成 `index-C1_-A3OR.js`，且
+`FirstTimeGuide` chunk 里已含 `min-h-[96px]` / `text-[13px]` / `先随便看看全部模板` → **= 当前 HEAD**（详见 §5.2） |
 | `npm run build` | 本文件写作时**本来是红的**（`0fe111b` 引入 TS2532），已修 → 现在绿，6.1s |
 | `npx vitest run` | 74 文件 / 466 测试，**2 红**（`trending-diagnose-script`、`hangla-tier-ring-inset`），两者在 `origin/master` 上逐字节相同 → **master 既有的 CRLF 问题** |
 | 三条功能守卫 | `grep -c otherTrending src/components/Search.vue` = **4**；`src/logic/statsOrder.ts` **存在**；`grep -rho isSuppressedStats src/components/ \| wc -l` = **3** |
@@ -84,8 +85,9 @@
 > 手机端怎么开灰版：微信/QQ 里 **不要**用 `oshigrid.me`，直接用
 > `https://12-9-feature.anime-role-grid.pages.dev/`（或先复制到系统浏览器）。
 >
-> **前提**：本轮修复（`0fe111b` 的 TS 报错）推送且 Pages 重新部署完成后才能开验；
-> 否则灰版是 `4c92808`，**M2 必不过**（那不是回归，是灰版没更新，见 §5.2）。
+> **前提**：本轮修复（`0fe111b` 的 TS 报错）已推送为 `5620171` 并重新部署完成（已核实）。
+> 若看到的是旧版本（弹窗里卡片还是 `text-[10px]` 的硬编码三张、没有「先随便看看全部模板」），
+> 说明部署没完成，**M2 会不过**（那不是回归，见 §5.2）。
 > 每条都写清"看什么 / 怎么算通过"。
 
 ### 第 1 轮 · 手机，5 分钟能验完（**先做这轮**）
@@ -241,16 +243,18 @@ git push --force-with-lease origin master   # ← 唯一允许的 force，且必
 → 结论：**在 LF 检出的环境（Linux CI / Pages 构建机）上它们是绿的**；在 Windows 本地必红。
 它们**不影响 `npm run build`**，也不影响部署。
 
-### 5.2 灰版预览落后一个 commit（**已核实，重要**）
+### 5.2 灰版曾落后一个 commit（**已修复并已重新部署**）
 
 - `0fe111b` 引入的 `first-time-guide-featured.test.ts` 有一处 `noUncheckedIndexedAccess`
   类型错误（`m![1].split`），导致 `npm run build` 的 `vue-tsc -b` 失败
-  → Pages 那次构建失败 → **灰版停在 `4c92808`**。
-- 实测：灰版 `FirstTimeGuide` chunk 里**没有** `min-h-[96px]` / `text-[13px]` /
-  `先随便看看全部模板`（没有这几处），星级卡还是 `text-[10px]` 的旧版；
-  而 `export` chunk 里**有** `扫码获取同样模板！` 和 `anime-role-grid.pages.dev`。
-  对照 `git show 4c92808:src/components/FirstTimeGuide.vue` → 完全吻合（旧硬编码版）。
-- 本轮已修（`(m![1] ?? '')`），`npm run build` 绿（6.1s）。推送后灰版会重新部署到 HEAD。
+  → Pages 那次构建失败 → 灰版停在 **`4c92808`**（旧硬编码弹窗）。
+- 核实方式：旧灰版的 `FirstTimeGuide` chunk 里**没有** `min-h-[96px]` / `text-[13px]` /
+  `先随便看看全部模板`，卡片是 `text-[10px]` 写死文案；而 `export` chunk 里**有**
+  `扫码获取同样模板！` 和 `anime-role-grid.pages.dev`。与 `git show 4c92808:src/components/FirstTimeGuide.vue`
+  完全吻合（那一版确实没有 `emit('select')`）。
+- 本轮已修（`(m![1] ?? '')`），`npm run build` 绿（6.1s），推送为 `5620171`
+  → Pages 重新部署后实测：`FirstTimeGuide` chunk 已含 `min-h-[96px]` / `text-[13px]` /
+  `先随便看看全部模板`，`export` chunk 仍含 `扫码获取同样模板！` + `pages.dev`。**灰版现在 = HEAD。**
 
 ### 5.3 本地 `master` 指针偏移
 
@@ -263,10 +267,8 @@ git push --force-with-lease origin master   # ← 唯一允许的 force，且必
 1. **"构建现状 `npm run build` ✅ ~5s"** —— 写作时不成立：`0fe111b` 的测试文件触发
    `TS2532: Object is possibly 'undefined'`，`vue-tsc -b` 失败。已修 → 现在 ✅ 6.1s。
    副作用：`0fe111b` 那次 Pages 构建应该是失败的，灰版因此落后一个 commit（§5.2）。
-2. **"灰版 `12-9-feature` 可验收"** —— 需先推送本次修复并等一次部署，否则验的是
-   `4c92808`：那一版的 `FirstTimeGuide.vue` 还是**旧的硬编码三张卡**（`text-[10px]`、
-   文案写死 `构成我人生的 9 部漫画`），**没有** `emit('select')`、没有「先随便看看全部模板」。
-   也就是说验收单里的 **M2（点卡真的切模板）在旧灰版上必然不过**，不是回归。
+2. **"灰版 `12-9-feature` 可验收"** —— 写作时灰版实际停在 `4c92808`（旧硬编码弹窗，
+   验收单 **M2 必不过**）。已推送修复 `5620171` 并确认重新部署，**现在可以验收了**。
 3. **"本地 master = 0f034d1"** —— 不成立：本地 `master` = `e17af3b`（feature 分支上的 PRD commit），
    `origin/master` 才是 `0f034d1`。
 4. **`PINNED` 不再是单个置顶** —— 现在是 5 个元素的数组（`oshi-2026` 居首），
@@ -278,5 +280,6 @@ git push --force-with-lease origin master   # ← 唯一允许的 force，且必
 
 ## 7. 事件记录（只追加）
 
-- `2026-12-09` 建文件。修 `first-time-guide-featured.test.ts` 的 TS2532；
-  核实灰版落后至 `4c92808`；核实本地 `master` 指针偏移。
+- `2026-12-09` 建文件。修 `first-time-guide-featured.test.ts` 的 TS2532
+  （commit `c75d67b`，已推 `5620171`）；灰版已重新部署到 HEAD（实测 chunk 换新）；
+  核实本地 `master` 指针偏移（`e17af3b` ≠ `origin/master`）。
