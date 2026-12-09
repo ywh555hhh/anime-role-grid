@@ -105,9 +105,9 @@ git checkout origin/master -- src/logic/templates.ts functions/api/save.ts
 
 ---
 
-## 第 2 轮（E2）· 抽出共享像素规格 `pixelSpec`
+## 第 2 轮（E2）· 抽出共享像素规格 `pixelSpec` ✅ 已完成
 
-**分支**：`refactor/pixel-spec`（从 `origin/master` 切）
+**分支**：`refactor/cleanup-e2e4`（叠在 E1 `refactor/templates-split` 上）
 
 ### 做什么
 
@@ -136,11 +136,43 @@ grep -rho isSuppressedStats src/components/ | wc -l  # 3
 
 新增 `pixelSpec.ts` + 两个渲染器改为引用；`git revert` 即回到各自写死的常量。
 
+### 实测结果（2026-12-05，commit `9baa7e5`）
+
+重复常量（抽之前各写一份的地方）：
+
+| 常量 | 值 | 出现位置 |
+|---|---|---|
+| `CELL_WIDTH` | 300 | `canvasDraw.ts:9`、`hanglaDraw.ts:27` |
+| `CELL_HEIGHT` | 467.5（=300 ÷ 120/187） | `canvasDraw.ts:10`、`hanglaDraw.ts:29` |
+| `LABEL_HEIGHT` | 62.5 | `canvasDraw.ts:12`、`hanglaDraw.ts:31` |
+| `BORDER_WIDTH` | 4 | `canvasDraw.ts:11`、`hanglaDraw.ts:33` |
+| 内边距 | 60 | `canvasDraw.ts:101`、`canvasDraw.ts:210`、`hanglaDraw.ts:35` |
+| 标题区高 | 160 / challenge 250 | `canvasDraw.ts:209`、`hanglaDraw.ts:37` |
+| 水印区高 | 60 / 带码 180 | `canvasDraw.ts:23-24`、`hanglaDraw.ts:39` + `:239` 的裸 60 |
+| 视频卡宽基准 | 864（=1080×0.8） | `video-export.ts:93-96`（0.8 还用在 `maxCardW/H`） |
+| 标签条高/卡宽 | 25/120 | `video-export.ts:160` |
+| 投影/描边/字号 | 10、20、10、80、80（× scale） | `video-export.ts:167-171` |
+| 卡片长宽比 | 120/212、120/187 | `video-export.ts:99` |
+
+同值但**语义不同、故意没合并**：`canvasDraw.ts` 里 `getFooterLayout()` 的 160/320（页脚高度）、
+`hanglaDraw.ts` 的 `SUBTITLE_HEIGHT = 60`（副标题行高，不是内边距）。
+
+等价性守卫：`tests/pixel-spec.test.ts` 对着 `tests/fixtures/pixel-spec.baseline.json`
+（抽取**前**的快照；由临时探针先用正则从三个源文件抠出字面量核对、再用旧公式生成）
+逐字节比较 16 组图片导出配置 + 9 组视频导出配置，共 4 个断言全绿。
+
+自查：`git diff -U0 | grep -E "^[-+].*[0-9]"` → 所有含数字的改动行都是 `-`（被搬走的声明），
+唯一 `+` 含数字的行是原注释 `// ~width * 0.08`。没有一处数值变化。
+
+基线：build 绿 / typecheck 绿 / check 绿（7 迁移 5 表 32 列 9 索引）/ vitest 66 文件 377 用例，
+红灯仍是那 2 个已知文件（376 通过）；守卫 4 / 在 / 3；`TEMPLATES.length = 148` 未变。
+耗时约 25 分钟（其中一半花在写抽取前的快照探针）。
+
 ---
 
-## 第 3 轮（E3）· 删死代码目录 `src_legacy_backup/`
+## 第 3 轮（E3）· 删死代码目录 `src_legacy_backup/` ✅ 已完成
 
-**分支**：`chore/drop-legacy-backup`（从 `origin/master` 切）
+**分支**：`refactor/cleanup-e2e4`（同上，未从 master 切 — 三轮叠在 E1 上）
 
 ### 做什么
 
@@ -166,11 +198,26 @@ npx vitest run
 git revert <commit>   # 目录整块回来
 ```
 
+### 实测结果（commit `47d8dea`）
+
+- 删前规模：`find src_legacy_backup -type f | wc -l` = **32 个文件**，`du -sh` = **309K**。
+- 引用检查：`grep -rn "src_legacy_backup"`（排除自身 / node_modules / dist / .git）只命中
+  `docs/REWRITE-PLAN.md` 的计划正文与 `README.md` 一句「仍在仓库里」；
+  `src/ functions/ shared/ workers/ scripts/ tests/`、`wrangler.toml`、`.github/` 全部 **0 引用**。
+- 删前后数字完全一致：build 绿、check 绿（7/5/32/9）、vitest **66 文件 377 用例**、
+  红灯仍是同样那 2 个文件（376 通过）、守卫 4 / 在 / 3、`TEMPLATES.length = 148`。
+- README 那句「仍在仓库里」同步改成了已删除 + `git show <old>:src_legacy_backup/...` 取回方式。
+- 耗时约 8 分钟。
+
 ---
 
-## 第 4 轮（E4）· Prettier 统一格式
+## 第 4 轮（E4）· Prettier ⚠️ 配置就位、`--write` 待所有分支合并后再做
 
-**分支**：`chore/prettier`（从 `origin/master` 切）
+**分支**：`refactor/cleanup-e2e4`
+
+状态：`.prettierrc` / `.prettierignore` / `format:check` 已就位，**没有跑 `--write`**。
+原因：`feat/oshi-2026` 还在等合并，全库格式化会产生几百行纯格式 diff，与它必冲。
+等所有在途分支合并完，单独开一轮跑 `npx prettier --write .` 并复跑本文末尾的三条回归检查。
 
 ### 做什么
 
@@ -201,6 +248,31 @@ grep -rho isSuppressedStats src/components/ | wc -l  # 3
 ### 回滚方式
 
 纯格式 commit，`git revert` 安全；也可以 `.prettierignore` 把某个目录排除后重跑。
+
+### 实测结果（本轮只做配置，不写文件）
+
+风格是**读代码判定的**，不是拍脑袋：
+
+| 项 | 依据 | 取值 |
+|---|---|---|
+| 缩进 | `functions/`、`src/stores/`、`src/logic/` 顶格代码清一色 4 空格（`Search.vue` 模板里的 2 空格是 Vue 惯例） | `tabWidth: 4` |
+| 引号 | `from '...'` 141 处 vs `from "..."` 10 处 | `singleQuote: true` |
+| 分号 | **113 个文件无分号** vs 42 个有（有分号的多是老文件 `canvasDraw.ts`/`functions/api/*.ts`） | `semi: false` |
+| 行宽 | 全库 31178 行里 >100 有 2088 行（6.7%）、>120 有 640 行（2.1%） | `printWidth: 120` |
+| 尾逗号 | `all` 比 `es5`/`none` 更贴近现状（不合规文件数 147 < 154 < 161） | `trailingComma: "all"` |
+| 换行 | 工作区是 CRLF（`core.autocrlf=true`，Windows），固定 `lf` 会把每个文件都判红 | `endOfLine: "auto"` |
+
+`npx prettier --check .` 统计：**169 个文件在检查范围内，146 个不合规（86%）**。
+分布：`src/` 65、`tests/` 49、`functions/` 14、`shared/` 4、`scripts/` 4、`workers/` 2、
+根配置 6（含 `package.json`、`tsconfig*.json`、`index.html`）、`.vscode/` 1。
+（按行宽分档：90 → 161 不合规、100 → 151、110 → 148、120 → 146，说明这仓库的行宽本来就是
+按手写习惯散着的，先选最省的那一档。）
+
+`package.json` 只加了 `"format:check": "prettier --check ."` 和 `prettier` devDependency（lock 只 +17 行）。
+`lint` 仍是 oxlint、`check` 仍是 schema parity、`typecheck` 名字没动，也没加 `format`/pre-commit 钩子。
+我自己新建的两个文件（`pixelSpec.ts`、`tests/pixel-spec.test.ts`）已单独 `--write` 过，保持合规。
+
+耗时约 15 分钟。
 
 ---
 
