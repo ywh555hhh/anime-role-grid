@@ -403,4 +403,18 @@ export const CHARACTER_TEMPLATES: Template[] = [
             '童年阴影', '最强形态', '最燃BGM', '谢谢你泰罗'
         ]
     },
+    {
+        id: 'char-2026',
+        name: '2026 年度动漫人物',
+        category: 'character',
+        label: '番剧角色',
+        badge: 'recommend',
+        cols: 5,
+        defaultTitle: '我的 2026 年度动漫人物大赏',
+        items: [
+            '年度本命', '最佳男主', '最佳女主', '最佳配角', '最佳反派',
+            '一眼心动', '越看越爱', '反差最大', '成长最多', '最想抱抱',
+            '年度嘴替', '年度梗王', '年度败犬', '最欠一拳', '意难平',
+        ]
+    },
 ]

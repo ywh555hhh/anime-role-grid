@@ -12,7 +12,7 @@
  * `src/tests/templates-split-equivalence.test.ts` + 基线快照守住。
  *
  * ## 数量
- * 静态 119 个（118 + `oshi-2026`，后者落在 `fun.ts`）+ 生成式自定义 30 个 = 运行时 149 个。
+ * 静态 120 个 + 生成式自定义 30 个 = 运行时 150 个。
  */
 import type { Template } from './types'
 import { PURE_TEMPLATES } from './pure'

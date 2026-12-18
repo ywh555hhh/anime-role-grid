@@ -22,8 +22,9 @@ describe('PINNED 置顶顺序', () => {
         }
     })
 
-    it('无筛选时 oshi-2026 排在第一位', () => {
-        expect(filterTemplates(TEMPLATES, baseQuery)[0]?.id).toBe('oshi-2026')
+    it('年度总结和年度动漫人物并排置顶', () => {
+        expect(filterTemplates(TEMPLATES, baseQuery).slice(0, 2).map(t => t.id))
+            .toEqual(['oshi-2026', 'char-2026'])
     })
 })
 

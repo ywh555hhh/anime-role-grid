@@ -6,23 +6,22 @@ import { TEMPLATES } from '~/logic/templates'
 /**
  * 每天首次弹出的「推荐模板」框（FirstTimeGuide）。
  *
- * 2026-12-09 用户要求：
- *  1. 推荐换成年内新推的 + 两个常青模板：`oshi-2026` / `classic` / `9comic`
+ *  1. 两个年度模板和两个常青模板
  *  2. 手机友好（卡片够大、字够大）
  *  3. 点一下要**真的切到那个模板** —— 以前三个按钮是硬编码的，点了只关弹窗
  */
 const src = readFileSync(resolve(__dirname, '../components/FirstTimeGuide.vue'), 'utf8').replace(/\r\n/g, '\n')
 
 describe('首页每日弹窗的推荐模板', () => {
-    it('推荐的是 oshi-2026 / classic / 9comic 这三个', () => {
+    it('首行推荐两张年度表，第二行保留经典和漫画', () => {
         const m = src.match(/const FEATURED_IDS = \[([^\]]+)\]/)
         expect(m).toBeTruthy()
         const ids = (m![1] ?? '').split(',').map((x) => x.trim().replace(/['"]/g, ''))
-        expect(ids).toEqual(['oshi-2026', 'classic', '9comic'])
+        expect(ids).toEqual(['oshi-2026', 'char-2026', 'classic', '9comic'])
     })
 
-    it('这三个 id 在模板表里都真实存在（不会渲染出空卡）', () => {
-        for (const id of ['oshi-2026', 'classic', '9comic']) {
+    it('这四个 id 在模板表里都真实存在（不会渲染出空卡）', () => {
+        for (const id of ['oshi-2026', 'char-2026', 'classic', '9comic']) {
             expect(TEMPLATES.some((t) => t.id === id)).toBe(true)
         }
     })

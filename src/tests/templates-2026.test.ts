@@ -12,7 +12,7 @@ const EXPECTED_ITEMS = [
 
 // 自定义模板是循环生成的（1x1 .. 5x6 共 30 个），静态数组里没有它们的字面量
 const CUSTOM_COUNT = 5 * 6
-const STATIC_TEMPLATE_COUNT = 118
+const STATIC_TEMPLATE_COUNT = 120
 
 const isCustom = (id: string) => id.startsWith('custom_')
 
@@ -56,11 +56,11 @@ describe('2026 主推模板', () => {
         expect(new Set(ids).size).toBe(ids.length)
     })
 
-    it('模板数量没被误删：静态 118 + 1，加 30 个自定义', () => {
+    it('模板数量没被误删：静态 120，加 30 个自定义', () => {
         const staticCount = TEMPLATES.filter(t => !isCustom(t.id)).length
-        expect(staticCount).toBe(STATIC_TEMPLATE_COUNT + 1)
+        expect(staticCount).toBe(STATIC_TEMPLATE_COUNT)
         expect(TEMPLATES.filter(t => isCustom(t.id))).toHaveLength(CUSTOM_COUNT)
-        expect(TEMPLATES).toHaveLength(STATIC_TEMPLATE_COUNT + 1 + CUSTOM_COUNT)
+        expect(TEMPLATES).toHaveLength(STATIC_TEMPLATE_COUNT + CUSTOM_COUNT)
     })
 
     it('筛选器数据源：fun 分类 + 主推 label + recommend badge 都能命中', () => {
@@ -77,5 +77,21 @@ describe('2026 主推模板', () => {
         expect(byLabel.map(t => t.id)).toEqual(['oshi-2026'])
 
         expect(TEMPLATES.filter(t => t.badge === 'recommend').map(t => t.id)).toContain('oshi-2026')
+    })
+})
+
+describe('2026 年度动漫人物', () => {
+    it('独立于一月新番，提供三行五列的年度角色奖项', () => {
+        const yearly = TEMPLATES.find(t => t.id === 'char-2026')
+        expect(yearly).toMatchObject({
+            name: '2026 年度动漫人物',
+            category: 'character',
+            label: '番剧角色',
+            badge: 'recommend',
+            cols: 5,
+        })
+        expect(yearly!.items).toHaveLength(15)
+        expect(new Set(yearly!.items).size).toBe(15)
+        expect(TEMPLATES.find(t => t.id === 'char_2026_jan')?.items).toHaveLength(8)
     })
 })

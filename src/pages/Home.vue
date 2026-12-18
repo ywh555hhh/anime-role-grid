@@ -59,6 +59,7 @@ const pageTitle = usePageShellTitle(store)
 function handleManualJoinGroup() {
   modalStore.openModal(FirstTimeGuide, {
       show: true,
+      onSelect: loadTemplate,
       onClose: () => modalStore.closeModal()
   }, MODAL_PRIORITY.INTERACTION)
 }

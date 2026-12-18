@@ -6,7 +6,7 @@ import type { Template } from '~/logic/templates'
 // @see src/tests/template-gallery-search.test.ts
 
 // 置顶顺序 = 显示顺序
-const PINNED: string[] = ['oshi-2026', 'anime_2026_jan', 'char_2026_jan', 'cup_size', 'xp_3x3']
+const PINNED: string[] = ['oshi-2026', 'char-2026', 'anime_2026_jan', 'char_2026_jan', 'cup_size', 'xp_3x3']
 
 const normalize = (s: string) => s.toLowerCase()
 

@@ -8,15 +8,15 @@ defineProps<{
 const emit = defineEmits(['close', 'select'])
 
 /**
- * 弹窗里推荐哪三个模板 —— **由人指定**，不是按填写量算的。
+ * 弹窗里推荐哪些模板 —— **由人指定**，不是按填写量算的。
  *
- * 当前选择：2026 年度总结（新推的）+ 经典 + 构成我人生的 9 部漫画。
+ * 当前选择：2026 年度总结 + 2026 年度动漫人物+ 经典 + 构成我人生的 9 部漫画。
  *
  * 为什么不用 `/api/trending-templates` 的填写量来选：那是历史积累，
  * 新模板永远排不上（classic 三万多、新模板是 0），弹窗里就永远只有老面孔。
  * 想换推荐，只改这一行数组。
  */
-const FEATURED_IDS = ['oshi-2026', 'classic', '9comic']
+const FEATURED_IDS = ['oshi-2026', 'char-2026', 'classic', '9comic']
 
 /** 取模板真身（名字 / 格数 / 前几个槽位）；模板不存在就跳过，绝不让弹窗空掉 */
 const featured = computed(() =>
@@ -74,7 +74,7 @@ const BILIBILI_LINK = 'https://space.bilibili.com/36078469'
                  手机优先：整张卡 ≥96px 高、名字 13px、预览 11px —— 拇指够得着、不用眯眼 -->
            <div class="mb-4">
              <div class="text-xs font-bold text-gray-400 mb-2">推荐模板</div>
-             <div class="grid grid-cols-3 gap-2">
+             <div class="grid grid-cols-2 gap-2">
                <button
                  v-for="tpl in featured"
                  :key="tpl.id"
